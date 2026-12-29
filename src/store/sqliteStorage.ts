@@ -7,7 +7,7 @@ const getActiveUserKey = async (name: string): Promise<string> => {
     const session = await db.getFirstAsync<{user_id: string}>('SELECT user_id FROM session LIMIT 1');
     const userId = session ? session.user_id : 'unauthenticated';
     return `${userId}_${name}`;
-  } catch (e) {
+  } catch {
     return `error_${name}`;
   }
 };

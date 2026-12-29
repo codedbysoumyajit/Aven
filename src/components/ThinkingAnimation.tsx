@@ -1,114 +1,97 @@
-import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import { useTheme } from '@/src/theme/useTheme';
+import { GeminiSpark } from './GeminiSpark';
 
-function PulseDot({ delay, color }: { delay: number; color: string }) {
-  const scale = useRef(new Animated.Value(0.4)).current;
-  const opacity = useRef(new Animated.Value(0.3)).current;
+const STATUS_MESSAGES = ['Thinking…', 'Analyzing context…', 'Composing response…'];
 
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.delay(delay),
-        Animated.parallel([
-          Animated.timing(scale, {
-            toValue: 1,
-            duration: 480,
-            useNativeDriver: true,
-          }),
-          Animated.timing(opacity, {
-            toValue: 1,
-            duration: 480,
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.parallel([
-          Animated.timing(scale, {
-            toValue: 0.4,
-            duration: 480,
-            useNativeDriver: true,
-          }),
-          Animated.timing(opacity, {
-            toValue: 0.3,
-            duration: 480,
-            useNativeDriver: true,
-          }),
-        ]),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [delay]);
-
-  return (
-    <Animated.View
-      style={[
-        styles.dot,
-        {
-          backgroundColor: color,
-          transform: [{ scale }],
-          opacity,
-        },
-      ]}
-    />
-  );
-}
-
-function ShimmerBar({ delay, width, color }: { delay: number; width: number | string; color: string }) {
-  const opacity = useRef(new Animated.Value(0.15)).current;
+function AuroraBar({
+  width,
+  delay,
+  gradient,
+}: {
+  width: `${number}%`;
+  delay: number;
+  gradient: [string, string, string];
+}) {
+  const translateX = useSharedValue(-1);
+  const pulse = useSharedValue(0.35);
 
   useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.delay(delay),
-        Animated.timing(opacity, {
-          toValue: 0.45,
-          duration: 700,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 0.15,
-          duration: 700,
-          useNativeDriver: true,
-        }),
-      ])
+    translateX.value = withDelay(
+      delay,
+      withRepeat(
+        withTiming(1, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+        -1,
+        false
+      )
     );
-    loop.start();
-    return () => loop.stop();
-  }, [delay]);
+    pulse.value = withDelay(
+      delay,
+      withRepeat(
+        withSequence(
+          withTiming(0.85, { duration: 750, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0.28, { duration: 750, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        false
+      )
+    );
+  }, [delay, pulse, translateX]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    opacity: pulse.value,
+    transform: [{ translateX: translateX.value * 40 }],
+  }));
 
   return (
-    <Animated.View
-      style={{
-        height: 8,
-        width: width as any,
-        borderRadius: 4,
-        backgroundColor: color,
-        opacity,
-        marginVertical: 4,
-      }}
-    />
+    <View style={[styles.barTrack, { width }]}>
+      <Animated.View style={[StyleSheet.absoluteFill, animStyle]}>
+        <LinearGradient
+          colors={gradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={styles.barFill}
+        />
+      </Animated.View>
+    </View>
   );
 }
 
 export function ThinkingAnimation() {
   const c = useTheme();
+  const [labelIdx, setLabelIdx] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setLabelIdx((i) => (i + 1) % STATUS_MESSAGES.length);
+    }, 2400);
+    return () => clearInterval(id);
+  }, []);
 
   return (
     <View style={styles.container}>
-      {/* Dots row */}
-      <View style={styles.dotsRow}>
-        <PulseDot delay={0} color={c.primary} />
-        <PulseDot delay={160} color={c.accent} />
-        <PulseDot delay={320} color={c.primary} />
-        <Text style={[styles.label, { color: c.textSecondary }]}>Thinking…</Text>
+      <View style={styles.statusRow}>
+        <GeminiSpark size={18} spinning idSuffix="thinking" />
+        <Text style={[styles.label, { color: c.textSecondary }]}>
+          {STATUS_MESSAGES[labelIdx]}
+        </Text>
       </View>
 
-      {/* Shimmer skeleton lines */}
-      <View style={styles.shimmerGroup}>
-        <ShimmerBar delay={0} width="92%" color={c.primary} />
-        <ShimmerBar delay={120} width="75%" color={c.primary} />
-        <ShimmerBar delay={240} width="85%" color={c.primary} />
+      <View style={styles.barsWrap}>
+        <AuroraBar width="96%" delay={0} gradient={c.gradient} />
+        <AuroraBar width="82%" delay={180} gradient={c.gradient} />
+        <AuroraBar width="60%" delay={360} gradient={c.gradient} />
       </View>
     </View>
   );
@@ -117,27 +100,33 @@ export function ThinkingAnimation() {
 const styles = StyleSheet.create({
   container: {
     paddingVertical: 6,
-    paddingHorizontal: 4,
-    minWidth: 160,
+    gap: 12,
+    width: '100%',
+    maxWidth: 320,
   },
-  dotsRow: {
+  statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 10,
-  },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    gap: 10,
   },
   label: {
-    fontSize: 13,
-    fontWeight: '500',
-    marginLeft: 4,
-    letterSpacing: 0.3,
+    fontSize: 13.5,
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
-  shimmerGroup: {
-    gap: 0,
+  barsWrap: {
+    gap: 8,
+  },
+  barTrack: {
+    height: 9,
+    borderRadius: 999,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(148, 163, 214, 0.10)',
+  },
+  barFill: {
+    flex: 1,
+    width: '160%',
+    marginLeft: '-30%',
+    borderRadius: 999,
   },
 });

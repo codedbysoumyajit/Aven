@@ -1,9 +1,15 @@
 name: Build and Release Android APKs
 
 on:
+  push:
+    branches: ['**']
   release:
     types: [created]
   workflow_dispatch: # Allow manual trigger for testing
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   build-android:
@@ -18,7 +24,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Setup Java
@@ -29,6 +35,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Typecheck and lint
+        run: npx tsc --noEmit && npm run lint
 
       - name: Prebuild Expo app
         run: npx expo prebuild --platform android --clean

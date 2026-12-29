@@ -4,11 +4,13 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  Clipboard,
+  Linking,
   useWindowDimensions,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { ScrollView } from 'react-native-gesture-handler';
 import Animated, { FadeIn } from 'react-native-reanimated';
+import { Check, Copy, Terminal } from 'lucide-react-native';
 import { useTheme } from '@/src/theme/useTheme';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -24,7 +26,10 @@ interface TextSegment {
 type Align = 'left' | 'center' | 'right';
 
 type BlockType =
-  | 'h1' | 'h2' | 'h3' | 'h4'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'h4'
   | 'paragraph'
   | 'codeBlock'
   | 'unorderedItem'
@@ -81,31 +86,27 @@ function parseMarkdown(md: string): Block[] {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // ── Code block fence ──
     if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim() || 'plaintext';
+      const lang = trimmed.slice(3).trim() || 'code';
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
         codeLines.push(lines[i]);
         i++;
       }
-      i++; // consume closing ```
-      // Remove leading/trailing blank lines inside code block
+      i++;
       while (codeLines.length > 0 && codeLines[0].trim() === '') codeLines.shift();
       while (codeLines.length > 0 && codeLines[codeLines.length - 1].trim() === '') codeLines.pop();
       blocks.push({ type: 'codeBlock', content: codeLines.join('\n'), lang });
       continue;
     }
 
-    // ── Blockquote ──
     if (trimmed.startsWith('> ')) {
       blocks.push({ type: 'blockquote', content: trimmed.slice(2) });
       i++;
       continue;
     }
 
-    // ── Headings ──
     const h4 = trimmed.match(/^####\s+(.*)/);
     const h3 = trimmed.match(/^###\s+(.*)/);
     const h2 = trimmed.match(/^##\s+(.*)/);
@@ -115,14 +116,12 @@ function parseMarkdown(md: string): Block[] {
     if (h2) { blocks.push({ type: 'h2', content: h2[1] }); i++; continue; }
     if (h1) { blocks.push({ type: 'h1', content: h1[1] }); i++; continue; }
 
-    // ── Horizontal rule ──
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       blocks.push({ type: 'divider', content: '' });
       i++;
       continue;
     }
 
-    // ── Table detection ──
     if (isTableRow(trimmed) && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
       const headers = splitTableRow(trimmed);
       const sepCells = splitTableRow(lines[i + 1]);
@@ -143,7 +142,6 @@ function parseMarkdown(md: string): Block[] {
       continue;
     }
 
-    // ── Unordered list (supports -, *, +) ──
     const ulMatch = line.match(/^(\s*)[-*+]\s+(.*)/);
     if (ulMatch) {
       const indent = Math.floor(ulMatch[1].length / 2);
@@ -152,23 +150,20 @@ function parseMarkdown(md: string): Block[] {
       continue;
     }
 
-    // ── Ordered list ──
     const olMatch = line.match(/^(\s*)(\d+)\.\s+(.*)/);
     if (olMatch) {
       const indent = Math.floor(olMatch[1].length / 2);
-      blocks.push({ type: 'orderedItem', content: olMatch[3], index: parseInt(olMatch[2]), indent });
+      blocks.push({ type: 'orderedItem', content: olMatch[3], index: parseInt(olMatch[2], 10), indent });
       i++;
       continue;
     }
 
-    // ── Blank line ──
     if (trimmed === '') {
       blocks.push({ type: 'blank', content: '' });
       i++;
       continue;
     }
 
-    // ── Paragraph ──
     blocks.push({ type: 'paragraph', content: trimmed });
     i++;
   }
@@ -180,7 +175,6 @@ function parseMarkdown(md: string): Block[] {
 
 function parseInline(text: string): TextSegment[] {
   const segments: TextSegment[] = [];
-  // Matches: links, bold+italic, bold, italic, inline code
   const regex = /(\[([^\]]+)\]\(([^)]+)\)|\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|`(.+?)`)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -190,7 +184,6 @@ function parseInline(text: string): TextSegment[] {
       segments.push({ type: 'plain', content: text.slice(lastIndex, match.index) });
     }
     if (match[2] !== undefined) {
-      // Link
       segments.push({ type: 'link', content: match[2], href: match[3] });
     } else if (match[4] !== undefined) {
       segments.push({ type: 'boldItalic', content: match[4] });
@@ -213,23 +206,41 @@ function parseInline(text: string): TextSegment[] {
 
 // ─── Copy Button ──────────────────────────────────────────────────────────────
 
-function CopyButton({ code, primaryColor }: { code: string; primaryColor: string }) {
+function CopyButton({
+  code,
+  primaryColor,
+  textSecondary,
+  borderColor,
+}: {
+  code: string;
+  primaryColor: string;
+  textSecondary: string;
+  borderColor: string;
+}) {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = useCallback(() => {
-    Clipboard.setString(code);
+  const handleCopy = useCallback(async () => {
+    await Clipboard.setStringAsync(code);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(false), 1800);
   }, [code]);
 
   return (
     <TouchableOpacity
-      style={[styles.copyBtn, { borderColor: primaryColor + '55' }]}
+      style={[
+        styles.copyBtn,
+        { borderColor: copied ? primaryColor + '66' : borderColor },
+      ]}
       onPress={handleCopy}
       activeOpacity={0.7}
     >
-      <Text style={[styles.copyBtnText, { color: copied ? primaryColor : '#8B93A7' }]}>
-        {copied ? '✓ Copied' : 'Copy'}
+      {copied ? (
+        <Check size={12} color={primaryColor} strokeWidth={2.6} />
+      ) : (
+        <Copy size={12} color={textSecondary} />
+      )}
+      <Text style={[styles.copyBtnText, { color: copied ? primaryColor : textSecondary }]}>
+        {copied ? 'Copied' : 'Copy'}
       </Text>
     </TouchableOpacity>
   );
@@ -253,29 +264,63 @@ function InlineText({
   const segments = parseInline(text);
 
   return (
-    <Text style={baseStyle}>
+    <Text style={baseStyle} selectable>
       {segments.map((seg, idx) => {
         switch (seg.type) {
           case 'bold':
-            return <Text key={idx} style={[baseStyle, styles.bold]}>{seg.content}</Text>;
+            return (
+              <Text key={idx} style={[baseStyle, styles.bold]}>
+                {seg.content}
+              </Text>
+            );
           case 'italic':
-            return <Text key={idx} style={[baseStyle, styles.italic]}>{seg.content}</Text>;
+            return (
+              <Text key={idx} style={[baseStyle, styles.italic]}>
+                {seg.content}
+              </Text>
+            );
           case 'boldItalic':
-            return <Text key={idx} style={[baseStyle, styles.bold, styles.italic]}>{seg.content}</Text>;
+            return (
+              <Text key={idx} style={[baseStyle, styles.bold, styles.italic]}>
+                {seg.content}
+              </Text>
+            );
           case 'inlineCode':
             return (
-              <Text key={idx} style={[styles.inlineCode, { backgroundColor: inlineCodeBg, color: inlineCodeColor }]}>
-                {seg.content}
+              <Text
+                key={idx}
+                style={[
+                  styles.inlineCode,
+                  { backgroundColor: inlineCodeBg, color: inlineCodeColor },
+                ]}
+              >
+                {` ${seg.content} `}
               </Text>
             );
           case 'link':
             return (
-              <Text key={idx} style={[baseStyle, { color: primaryColor ?? inlineCodeColor, textDecorationLine: 'underline' }]}>
+              <Text
+                key={idx}
+                onPress={() => {
+                  if (seg.href) Linking.openURL(seg.href).catch(() => {});
+                }}
+                style={[
+                  baseStyle,
+                  {
+                    color: primaryColor ?? inlineCodeColor,
+                    textDecorationLine: 'underline',
+                  },
+                ]}
+              >
                 {seg.content}
               </Text>
             );
           default:
-            return <Text key={idx} style={baseStyle}>{seg.content}</Text>;
+            return (
+              <Text key={idx} style={baseStyle}>
+                {seg.content}
+              </Text>
+            );
         }
       })}
     </Text>
@@ -287,41 +332,38 @@ function InlineText({
 function CodeBlock({
   lang,
   content,
-  codeBg,
-  codeHeaderBg,
-  borderColor,
-  accentColor,
-  primaryColor,
-  textColor,
+  c,
 }: {
   lang: string;
   content: string;
-  codeBg: string;
-  codeHeaderBg: string;
-  borderColor: string;
-  accentColor: string;
-  primaryColor: string;
-  textColor: string;
+  c: ReturnType<typeof useTheme>;
 }) {
   return (
-    <View style={[styles.codeBlock, { backgroundColor: codeBg, borderColor }]}>
-      <View style={[styles.codeHeader, { backgroundColor: codeHeaderBg }]}>
-        <Text style={[styles.codeLang, { color: accentColor }]}>{lang}</Text>
-        <CopyButton code={content} primaryColor={primaryColor} />
+    <View style={[styles.codeBlock, { backgroundColor: c.codeBg, borderColor: c.borderStrong }]}>
+      <View
+        style={[
+          styles.codeHeader,
+          { backgroundColor: c.codeHeaderBg, borderBottomColor: c.border },
+        ]}
+      >
+        <View style={styles.codeLangRow}>
+          <Terminal size={13} color={c.accent} />
+          <Text style={[styles.codeLang, { color: c.accent }]}>{lang}</Text>
+        </View>
+        <CopyButton
+          code={content}
+          primaryColor={c.primary}
+          textSecondary={c.textSecondary}
+          borderColor={c.border}
+        />
       </View>
-      {/* 
-        Key fix: ScrollView here uses native React Native's ScrollView (not gesture handler).
-        We use onStartShouldSetResponder to capture touch so parent TouchableOpacity 
-        doesn't steal horizontal gestures.
-      */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator
         bounces={false}
-        style={styles.codeScroll}
         contentContainerStyle={styles.codeScrollContent}
       >
-        <Text style={[styles.codeText, { color: textColor }]}>
+        <Text style={[styles.codeText, { color: c.text }]} selectable>
           {content}
         </Text>
       </ScrollView>
@@ -335,74 +377,62 @@ function TableBlock({
   headers,
   aligns,
   rows,
-  borderColor,
-  headerBg,
-  rowAltBg,
-  textColor,
-  primaryColor,
-  inlineCodeBg,
-  inlineCodeColor,
+  c,
 }: {
   headers: string[];
   aligns: Align[];
   rows: string[][];
-  borderColor: string;
-  headerBg: string;
-  rowAltBg: string;
-  textColor: string;
-  primaryColor: string;
-  inlineCodeBg: string;
-  inlineCodeColor: string;
+  c: ReturnType<typeof useTheme>;
 }) {
   const { width } = useWindowDimensions();
   const colCount = headers.length;
-  // Calculate a sensible minimum column width
-  const COL_MIN = Math.max(90, Math.floor((width * 0.72) / colCount));
-
+  const colMin = Math.max(96, Math.floor((width * 0.78) / colCount));
   const alignStyle = (col: number): 'left' | 'center' | 'right' => aligns[col] ?? 'left';
 
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator
-      bounces={false}
-      style={styles.tableScroll}
-    >
-      <View style={[styles.table, { borderColor }]}>
-        {/* Header row */}
-        <View style={[styles.tableRow, { backgroundColor: headerBg, borderBottomColor: primaryColor + '80', borderBottomWidth: 2 }]}>
+    <ScrollView horizontal showsHorizontalScrollIndicator bounces={false}>
+      <View style={[styles.table, { borderColor: c.borderStrong }]}>
+        <View
+          style={[
+            styles.tableRow,
+            {
+              backgroundColor: c.tableHeaderBg,
+              borderBottomColor: c.primary + '66',
+              borderBottomWidth: 1.5,
+            },
+          ]}
+        >
           {headers.map((cell, ci) => (
             <View
               key={ci}
               style={[
                 styles.tableCell,
                 {
-                  minWidth: COL_MIN,
-                  borderColor,
+                  minWidth: colMin,
+                  borderColor: c.border,
                   borderRightWidth: ci < colCount - 1 ? 1 : 0,
                 },
               ]}
             >
               <InlineText
                 text={cell}
-                baseStyle={[styles.tableHeaderText, { color: primaryColor, textAlign: alignStyle(ci) }]}
-                inlineCodeBg={inlineCodeBg}
-                inlineCodeColor={inlineCodeColor}
-                primaryColor={primaryColor}
+                baseStyle={[styles.tableHeaderText, { color: c.text, textAlign: alignStyle(ci) }]}
+                inlineCodeBg={c.inlineCodeBg}
+                inlineCodeColor={c.accent}
+                primaryColor={c.primary}
               />
             </View>
           ))}
         </View>
 
-        {/* Data rows */}
         {rows.map((row, ri) => (
           <View
             key={ri}
             style={[
               styles.tableRow,
               {
-                backgroundColor: ri % 2 === 1 ? rowAltBg : 'transparent',
-                borderBottomColor: borderColor,
+                backgroundColor: ri % 2 === 1 ? c.tableRowAltBg : 'transparent',
+                borderBottomColor: c.border,
                 borderBottomWidth: ri < rows.length - 1 ? 1 : 0,
               },
             ]}
@@ -413,18 +443,18 @@ function TableBlock({
                 style={[
                   styles.tableCell,
                   {
-                    minWidth: COL_MIN,
-                    borderColor,
+                    minWidth: colMin,
+                    borderColor: c.border,
                     borderRightWidth: ci < colCount - 1 ? 1 : 0,
                   },
                 ]}
               >
                 <InlineText
                   text={row[ci] ?? ''}
-                  baseStyle={[styles.tableCellText, { color: textColor, textAlign: alignStyle(ci) }]}
-                  inlineCodeBg={inlineCodeBg}
-                  inlineCodeColor={inlineCodeColor}
-                  primaryColor={primaryColor}
+                  baseStyle={[styles.tableCellText, { color: c.text, textAlign: alignStyle(ci) }]}
+                  inlineCodeBg={c.inlineCodeBg}
+                  inlineCodeColor={c.accent}
+                  primaryColor={c.primary}
                 />
               </View>
             ))}
@@ -445,15 +475,6 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
   const c = useTheme();
   const blocks = parseMarkdown(content);
 
-  const isDark = c.bg === '#0A0E1A';
-  const inlineCodeBg = isDark ? '#1A2340' : '#E8ECF2';
-  const inlineCodeColor = c.accent;
-  const codeBg = isDark ? '#070C18' : '#F0F2F5';
-  const codeHeaderBg = isDark ? '#0D1120' : '#E5E8ED';
-  const tableHeaderBg = isDark ? 'rgba(79,142,247,0.12)' : 'rgba(59,124,245,0.08)';
-  const tableRowAltBg = isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.025)';
-  const blockquoteBg = isDark ? 'rgba(79,142,247,0.07)' : 'rgba(59,124,245,0.06)';
-
   return (
     <View style={styles.root}>
       {blocks.map((block, idx) => {
@@ -466,7 +487,7 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
 
           case 'h1':
             return (
-              <Text key={idx} style={[styles.h1, { color: c.text }]}>
+              <Text key={idx} style={[styles.h1, { color: c.text }]} selectable>
                 {block.content}
               </Text>
             );
@@ -477,8 +498,8 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 <InlineText
                   text={block.content}
                   baseStyle={[styles.h2, { color: c.text }]}
-                  inlineCodeBg={inlineCodeBg}
-                  inlineCodeColor={inlineCodeColor}
+                  inlineCodeBg={c.inlineCodeBg}
+                  inlineCodeColor={c.accent}
                   primaryColor={c.primary}
                 />
               </View>
@@ -490,8 +511,8 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 key={idx}
                 text={block.content}
                 baseStyle={[styles.h3, { color: c.text }]}
-                inlineCodeBg={inlineCodeBg}
-                inlineCodeColor={inlineCodeColor}
+                inlineCodeBg={c.inlineCodeBg}
+                inlineCodeColor={c.accent}
                 primaryColor={c.primary}
               />
             );
@@ -502,20 +523,26 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 key={idx}
                 text={block.content}
                 baseStyle={[styles.h4, { color: c.text }]}
-                inlineCodeBg={inlineCodeBg}
-                inlineCodeColor={inlineCodeColor}
+                inlineCodeBg={c.inlineCodeBg}
+                inlineCodeColor={c.accent}
                 primaryColor={c.primary}
               />
             );
 
           case 'blockquote':
             return (
-              <View key={idx} style={[styles.blockquote, { backgroundColor: blockquoteBg, borderLeftColor: c.primary }]}>
+              <View
+                key={idx}
+                style={[
+                  styles.blockquote,
+                  { backgroundColor: c.blockquoteBg, borderLeftColor: c.accent },
+                ]}
+              >
                 <InlineText
                   text={block.content}
                   baseStyle={[styles.blockquoteText, { color: c.text }]}
-                  inlineCodeBg={inlineCodeBg}
-                  inlineCodeColor={inlineCodeColor}
+                  inlineCodeBg={c.inlineCodeBg}
+                  inlineCodeColor={c.accent}
                   primaryColor={c.primary}
                 />
               </View>
@@ -524,12 +551,12 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
           case 'unorderedItem':
             return (
               <View key={idx} style={[styles.listItem, { paddingLeft: (block.indent ?? 0) * 16 }]}>
-                <View style={[styles.bullet, { backgroundColor: c.primary }]} />
+                <View style={[styles.bullet, { backgroundColor: c.accent }]} />
                 <InlineText
                   text={block.content}
                   baseStyle={[styles.listText, { color: c.text }]}
-                  inlineCodeBg={inlineCodeBg}
-                  inlineCodeColor={inlineCodeColor}
+                  inlineCodeBg={c.inlineCodeBg}
+                  inlineCodeColor={c.accent}
                   primaryColor={c.primary}
                 />
               </View>
@@ -542,8 +569,8 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 <InlineText
                   text={block.content}
                   baseStyle={[styles.listText, { color: c.text }]}
-                  inlineCodeBg={inlineCodeBg}
-                  inlineCodeColor={inlineCodeColor}
+                  inlineCodeBg={c.inlineCodeBg}
+                  inlineCodeColor={c.accent}
                   primaryColor={c.primary}
                 />
               </View>
@@ -551,35 +578,20 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
 
           case 'table':
             return (
-              <Animated.View key={idx} entering={FadeIn.duration(300)} style={styles.tableWrap}>
+              <Animated.View key={idx} entering={FadeIn.duration(260)} style={styles.tableWrap}>
                 <TableBlock
                   headers={block.tableHeaders ?? []}
                   aligns={block.tableAligns ?? []}
                   rows={block.tableRows ?? []}
-                  borderColor={c.border}
-                  headerBg={tableHeaderBg}
-                  rowAltBg={tableRowAltBg}
-                  textColor={c.text}
-                  primaryColor={c.primary}
-                  inlineCodeBg={inlineCodeBg}
-                  inlineCodeColor={inlineCodeColor}
+                  c={c}
                 />
               </Animated.View>
             );
 
           case 'codeBlock':
             return (
-              <Animated.View key={idx} entering={FadeIn.duration(300)}>
-                <CodeBlock
-                  lang={block.lang || 'plaintext'}
-                  content={block.content}
-                  codeBg={codeBg}
-                  codeHeaderBg={codeHeaderBg}
-                  borderColor={c.border}
-                  accentColor={c.accent}
-                  primaryColor={c.primary}
-                  textColor={c.text}
-                />
+              <Animated.View key={idx} entering={FadeIn.duration(260)}>
+                <CodeBlock lang={block.lang || 'code'} content={block.content} c={c} />
               </Animated.View>
             );
 
@@ -590,8 +602,8 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
                 key={idx}
                 text={block.content}
                 baseStyle={[styles.paragraph, { color: c.text }]}
-                inlineCodeBg={inlineCodeBg}
-                inlineCodeColor={inlineCodeColor}
+                inlineCodeBg={c.inlineCodeBg}
+                inlineCodeColor={c.accent}
                 primaryColor={c.primary}
               />
             );
@@ -603,70 +615,52 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
 
 const styles = StyleSheet.create({
   root: { flexDirection: 'column' },
+  blankLine: { height: 7 },
+  divider: { height: 1, marginVertical: 14, borderRadius: 1 },
 
-  blankLine: { height: 6 },
-  divider: { height: 1, marginVertical: 12, borderRadius: 1 },
-
-  // Headings
-  h1: { fontSize: 22, fontWeight: '800', lineHeight: 30, marginBottom: 6, marginTop: 4 },
-  h2Wrap: { borderBottomWidth: 1, marginBottom: 8, paddingBottom: 4, marginTop: 10 },
-  h2: { fontSize: 19, fontWeight: '700', lineHeight: 27 },
-  h3: { fontSize: 17, fontWeight: '700', lineHeight: 24, marginBottom: 4, marginTop: 8 },
+  h1: { fontSize: 22, fontWeight: '800', lineHeight: 30, marginBottom: 6, marginTop: 4, letterSpacing: -0.3 },
+  h2Wrap: { borderBottomWidth: 1, marginBottom: 8, paddingBottom: 5, marginTop: 12 },
+  h2: { fontSize: 19, fontWeight: '700', lineHeight: 26, letterSpacing: -0.2 },
+  h3: { fontSize: 16.5, fontWeight: '700', lineHeight: 24, marginBottom: 4, marginTop: 10 },
   h4: { fontSize: 15, fontWeight: '700', lineHeight: 22, marginBottom: 2, marginTop: 6 },
 
-  // Paragraph
-  paragraph: { fontSize: 15, lineHeight: 24, marginBottom: 2 },
+  paragraph: { fontSize: 15.5, lineHeight: 24.5, marginBottom: 2 },
 
-  // Inline styles
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
   inlineCode: {
     fontFamily: 'monospace',
     fontSize: 13,
-    borderRadius: 4,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
+    borderRadius: 6,
   },
 
-  // Blockquote
   blockquote: {
     borderLeftWidth: 3,
-    paddingLeft: 12,
-    paddingVertical: 8,
-    paddingRight: 8,
-    borderRadius: 4,
-    marginVertical: 6,
-  },
-  blockquoteText: { fontSize: 15, lineHeight: 22, fontStyle: 'italic' },
-
-  // Lists
-  listItem: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 4 },
-  bullet: { width: 6, height: 6, borderRadius: 3, marginTop: 9, marginRight: 10, flexShrink: 0 },
-  orderedNum: { fontSize: 15, fontWeight: '600', marginRight: 8, lineHeight: 24, minWidth: 22 },
-  listText: { fontSize: 15, lineHeight: 24, flex: 1 },
-
-  // Table
-  tableWrap: { marginVertical: 8 },
-  tableScroll: {},
-  table: {
-    borderWidth: 1,
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  tableRow: { flexDirection: 'row' },
-  tableCell: {
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    justifyContent: 'center',
-  },
-  tableHeaderText: { fontSize: 13, fontWeight: '700', letterSpacing: 0.2 },
-  tableCellText: { fontSize: 13, lineHeight: 20 },
-
-  // Code block
-  codeBlock: {
-    borderRadius: 12,
-    borderWidth: 1,
+    paddingLeft: 14,
+    paddingVertical: 10,
+    paddingRight: 12,
+    borderTopRightRadius: 10,
+    borderBottomRightRadius: 10,
     marginVertical: 8,
+  },
+  blockquoteText: { fontSize: 15, lineHeight: 23, fontStyle: 'italic' },
+
+  listItem: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 5 },
+  bullet: { width: 5, height: 5, borderRadius: 2.5, marginTop: 10, marginRight: 11, flexShrink: 0 },
+  orderedNum: { fontSize: 15, fontWeight: '700', marginRight: 8, lineHeight: 24.5, minWidth: 22 },
+  listText: { fontSize: 15.5, lineHeight: 24.5, flex: 1 },
+
+  tableWrap: { marginVertical: 10 },
+  table: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
+  tableRow: { flexDirection: 'row' },
+  tableCell: { paddingHorizontal: 13, paddingVertical: 10, justifyContent: 'center' },
+  tableHeaderText: { fontSize: 13, fontWeight: '700', letterSpacing: 0.2 },
+  tableCellText: { fontSize: 13.5, lineHeight: 20 },
+
+  codeBlock: {
+    borderRadius: 16,
+    borderWidth: 1,
+    marginVertical: 10,
     overflow: 'hidden',
   },
   codeHeader: {
@@ -674,12 +668,21 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
   },
-  codeLang: { fontSize: 12, fontWeight: '600', fontFamily: 'monospace', letterSpacing: 0.5 },
-  copyBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, borderWidth: 1 },
-  copyBtnText: { fontSize: 12, fontWeight: '600' },
-  codeScroll: {},
-  codeScrollContent: { paddingHorizontal: 14, paddingVertical: 10 },
-  codeText: { fontFamily: 'monospace', fontSize: 13, lineHeight: 20 },
+  codeLangRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  codeLang: { fontSize: 12, fontWeight: '700', fontFamily: 'monospace', letterSpacing: 0.4 },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  copyBtnText: { fontSize: 11.5, fontWeight: '600' },
+  codeScrollContent: { paddingHorizontal: 14, paddingVertical: 12 },
+  codeText: { fontFamily: 'monospace', fontSize: 13, lineHeight: 20.5 },
 });

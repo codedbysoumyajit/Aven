@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,187 +8,247 @@ import {
   KeyboardAvoidingView,
   Platform,
   FlatList,
-  ActivityIndicator,
   Alert,
   Keyboard,
   AppState,
   Image,
+  ScrollView,
   useWindowDimensions,
 } from 'react-native';
+import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
+import { useHeaderHeight } from '@react-navigation/elements';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  ArrowUp,
+  Check,
+  Code2,
+  Copy,
+  FileText,
+  KeyRound,
+  Lightbulb,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Trash2,
+} from 'lucide-react-native';
+import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore, Message } from '@/src/store/useChatStore';
 import { useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { AIService, AIMessage } from '@/src/services/AIService';
-import Animated, {
-  FadeIn,
-  FadeInDown,
-  FadeInUp,
-  FadeOut,
-} from 'react-native-reanimated';
-import { useHeaderHeight } from '@react-navigation/elements';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getModelById, getModelDisplayName } from '@/src/config/models';
 import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
 import { MarkdownRenderer } from '@/src/components/MarkdownRenderer';
-import {
-  LongPressGestureHandler,
-  State as GHState,
-} from 'react-native-gesture-handler';
+import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
+import { GeminiSpark } from '@/src/components/GeminiSpark';
 
-const MODEL_NAMES: Record<string, string> = {
-  'gemini-3.1-pro-preview': 'Gemini 3.1 Pro',
-  'gemini-3-flash-preview': 'Gemini 3 Flash',
-  'openai/gpt-oss-120b:free': 'GPT OSS 120B',
-  'nvidia/nemotron-3-super-120b-a12b:free': 'Nemotron 3 Super',
-  'minimax/minimax-m2.5:free': 'MiniMax M2.5',
-  'meta-llama/llama-3.3-70b-instruct:free': 'Llama 3.3 70B',
-  'qwen/qwen3-coder:free': 'Qwen 3 Coder',
-};
-
-// ─── Message Action Bar ───────────────────────────────────────────────────────
-
-function MessageActions({
-  isUser,
-  content,
-  primaryColor,
-  surfaceBg,
-  borderColor,
-  textSecondary,
-}: {
-  isUser: boolean;
-  content: string;
-  primaryColor: string;
-  surfaceBg: string;
-  borderColor: string;
-  textSecondary: string;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    await Clipboard.setStringAsync(content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <Animated.View
-      entering={FadeInUp.duration(180).springify()}
-      exiting={FadeOut.duration(120)}
-      style={[
-        styles.actionBar,
-        {
-          backgroundColor: surfaceBg,
-          borderColor,
-          alignSelf: isUser ? 'flex-end' : 'flex-start',
-          marginLeft: isUser ? undefined : 38,
-        },
-      ]}
-    >
-      <TouchableOpacity style={styles.actionBtn} onPress={handleCopy} activeOpacity={0.7}>
-        <Text style={styles.actionIcon}>{copied ? '✓' : '⎘'}</Text>
-        <Text style={[styles.actionLabel, { color: copied ? primaryColor : textSecondary }]}>
-          {copied ? 'Copied' : 'Copy'}
-        </Text>
-      </TouchableOpacity>
-    </Animated.View>
-  );
-}
+const STARTER_PROMPTS = [
+  {
+    icon: Code2,
+    title: 'Write clean code',
+    prompt: 'Write a concise TypeScript debounce utility with full type inference.',
+    color: '#38BDF8',
+  },
+  {
+    icon: Lightbulb,
+    title: 'Brainstorm ideas',
+    prompt: 'Give me 5 futuristic weekend app ideas powered by multimodal AI.',
+    color: '#A855F7',
+  },
+  {
+    icon: Sparkles,
+    title: 'Explain simply',
+    prompt: 'Explain how transformer attention works using an intuitive analogy.',
+    color: '#4F8EF7',
+  },
+  {
+    icon: FileText,
+    title: 'Draft & polish',
+    prompt: 'Help me write a crisp, confident launch announcement for my mobile app.',
+    color: '#2DD4BF',
+  },
+];
 
 // ─── Single Message Row ───────────────────────────────────────────────────────
 
-const MessageRow = React.memo(({
-  item,
-  sessionId,
-  c,
-}: {
-  item: Message;
-  sessionId: string;
-  c: ReturnType<typeof useTheme>;
-}) => {
-  const [showActions, setShowActions] = useState(false);
-  const isUser = item.role === 'user';
-  const { width } = useWindowDimensions();
-  const maxBubbleWidth = Math.min(width * 0.88, 700);
+const MessageRow = React.memo(
+  ({
+    item,
+    c,
+    onDelete,
+    onRegenerate,
+    canRegenerate,
+  }: {
+    item: Message;
+    c: ReturnType<typeof useTheme>;
+    onDelete: (messageId: string) => void;
+    onRegenerate?: () => void;
+    canRegenerate: boolean;
+  }) => {
+    const [copied, setCopied] = useState(false);
+    const isUser = item.role === 'user';
+    const { width } = useWindowDimensions();
+    const maxUserWidth = Math.min(width * 0.82, 560);
 
-  const onLongPress = ({ nativeEvent }: any) => {
-    if (nativeEvent.state === GHState.ACTIVE && !item.isLoading && item.content) {
-      setShowActions((v) => !v);
-    }
-  };
+    const handleCopy = async () => {
+      await Clipboard.setStringAsync(item.content);
+      Haptics.selectionAsync().catch(() => {});
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    };
 
-  const bubbleStyle = [
-    styles.bubble,
-    { maxWidth: maxBubbleWidth },
-    isUser
-      ? { backgroundColor: c.userBubble, borderBottomRightRadius: 6 }
-      : { backgroundColor: c.aiBubble, borderBottomLeftRadius: 6, borderWidth: 1, borderColor: c.border },
-    showActions && styles.bubbleActive,
-  ];
-
-  return (
-    <Animated.View entering={FadeInDown.duration(280).delay(40)}>
-      {/* Bubble row */}
-      <View style={[styles.msgRow, { justifyContent: isUser ? 'flex-end' : 'flex-start' }]}>
-        {/* AI Avatar */}
-        {!isUser && (
-          <Image
-            source={require('../../assets/images/icon.png')}
-            style={[styles.avatar, { borderColor: c.border }]}
-          />
-        )}
-
-        <LongPressGestureHandler onHandlerStateChange={onLongPress} minDurationMs={380}>
-          <View style={bubbleStyle}>
-            {item.isLoading ? (
-              <ThinkingAnimation />
-            ) : isUser ? (
-              <Text style={[styles.msgText, { color: '#fff' }]} selectable>
+    if (isUser) {
+      return (
+        <Animated.View entering={FadeInDown.duration(240)} style={styles.userRow}>
+          <View style={styles.userColumn}>
+            <View
+              style={[
+                styles.userBubble,
+                {
+                  backgroundColor: c.userBubble,
+                  borderColor: c.userBubbleBorder,
+                  maxWidth: maxUserWidth,
+                },
+              ]}
+            >
+              <Text style={[styles.userText, { color: c.text }]} selectable>
                 {item.content}
               </Text>
-            ) : (
-              <View>
-                <MarkdownRenderer content={item.content} />
-                {item.modelName && (
-                  <Text style={[styles.modelNameTag, { color: c.textSecondary }]}>
-                    {item.modelName}
-                  </Text>
+            </View>
+            <View style={styles.userActions}>
+              <TouchableOpacity
+                onPress={handleCopy}
+                hitSlop={8}
+                style={styles.inlineIconBtn}
+              >
+                {copied ? (
+                  <Check size={13} color={c.primary} />
+                ) : (
+                  <Copy size={13} color={c.textMuted} />
                 )}
-              </View>
-            )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => onDelete(item.id)}
+                hitSlop={8}
+                style={styles.inlineIconBtn}
+              >
+                <Trash2 size={13} color={c.textMuted} />
+              </TouchableOpacity>
+            </View>
           </View>
-        </LongPressGestureHandler>
-      </View>
+        </Animated.View>
+      );
+    }
 
-      {/* Action bar */}
-      {showActions && !item.isLoading && (
-        <MessageActions
-          isUser={isUser}
-          content={item.content}
-          primaryColor={c.primary}
-          surfaceBg={c.surface}
-          borderColor={c.border}
-          textSecondary={c.textSecondary}
-        />
-      )}
-    </Animated.View>
-  );
-}, (prevProps, nextProps) => {
-  return (
-    prevProps.item.id === nextProps.item.id &&
-    prevProps.item.content === nextProps.item.content &&
-    prevProps.item.isLoading === nextProps.item.isLoading &&
-    prevProps.c === nextProps.c
-  );
-});
+    return (
+      <Animated.View entering={FadeInDown.duration(260)} style={styles.aiRow}>
+        {/* Header with glowing spark + model tag */}
+        <View style={styles.aiHeader}>
+          <View
+            style={[
+              styles.aiSparkWrap,
+              { backgroundColor: c.surfaceLight, borderColor: c.border },
+            ]}
+          >
+            <GeminiSpark
+              size={15}
+              spinning={Boolean(item.isLoading)}
+              idSuffix={`msg_${item.id}`}
+            />
+          </View>
+          <Text style={[styles.aiLabel, { color: c.text }]}>Neurova</Text>
+          {item.modelName && (
+            <View style={[styles.aiModelBadge, { backgroundColor: c.surfaceLight }]}>
+              <Text style={[styles.aiModelBadgeText, { color: c.textSecondary }]}>
+                {item.modelName}
+              </Text>
+            </View>
+          )}
+        </View>
+
+        {/* Body */}
+        <View style={styles.aiBody}>
+          {item.isLoading ? (
+            <ThinkingAnimation />
+          ) : (
+            <MarkdownRenderer content={item.content} />
+          )}
+        </View>
+
+        {/* Actions */}
+        {!item.isLoading && Boolean(item.content) && (
+          <View style={styles.aiActions}>
+            <TouchableOpacity
+              onPress={handleCopy}
+              style={[styles.aiActionPill, { backgroundColor: c.surfaceLight }]}
+              activeOpacity={0.7}
+            >
+              {copied ? (
+                <Check size={13} color={c.primary} strokeWidth={2.5} />
+              ) : (
+                <Copy size={13} color={c.textSecondary} />
+              )}
+              <Text
+                style={[
+                  styles.aiActionText,
+                  { color: copied ? c.primary : c.textSecondary },
+                ]}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </Text>
+            </TouchableOpacity>
+
+            {canRegenerate && onRegenerate && (
+              <TouchableOpacity
+                onPress={onRegenerate}
+                style={[styles.aiActionPill, { backgroundColor: c.surfaceLight }]}
+                activeOpacity={0.7}
+              >
+                <RotateCcw size={13} color={c.textSecondary} />
+                <Text style={[styles.aiActionText, { color: c.textSecondary }]}>
+                  Retry
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              onPress={() => onDelete(item.id)}
+              style={[styles.aiActionIconOnly, { backgroundColor: c.surfaceLight }]}
+              activeOpacity={0.7}
+            >
+              <Trash2 size={13} color={c.textMuted} />
+            </TouchableOpacity>
+          </View>
+        )}
+      </Animated.View>
+    );
+  },
+  (prev, next) =>
+    prev.item.id === next.item.id &&
+    prev.item.content === next.item.content &&
+    prev.item.isLoading === next.item.isLoading &&
+    prev.canRegenerate === next.canRegenerate &&
+    prev.c === next.c
+);
+MessageRow.displayName = 'MessageRow';
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function ChatScreen() {
   const [input, setInput] = useState('');
+  const [isFocused, setIsFocused] = useState(false);
   const [loading, setLoading] = useState(false);
   const [isKeyboardVisible, setKeyboardVisible] = useState(false);
-  const flatListRef = useRef<FlatList>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const flatListRef = useRef<FlatList<Message>>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
+  const router = useRouter();
+  const user = useAuthStore((s) => s.user);
   const {
     sessions,
     activeSessionId,
@@ -196,18 +256,25 @@ export default function ChatScreen() {
     addMessage,
     updateMessage,
     setMessageLoading,
+    deleteMessage,
     renameSession,
   } = useChatStore();
-  const { model, geminiApiKey, openRouterApiKey } = useSettingsStore();
+  const { model, geminiApiKey } = useSettingsStore();
   const c = useTheme();
-
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
 
   const currentSession = sessions.find((s) => s.id === activeSessionId);
-  const messages = currentSession?.messages ?? [];
+  const messages = useMemo(
+    () => currentSession?.messages ?? [],
+    [currentSession?.messages]
+  );
+  const activeModel = getModelById(model);
+  const firstName = user?.name?.trim().split(/\s+/)[0] || 'there';
 
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const scrollToEnd = useCallback(() => {
+    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 90);
+  }, []);
 
   useEffect(() => {
     const showSub = Keyboard.addListener(
@@ -215,8 +282,7 @@ export default function ChatScreen() {
       (e) => {
         setKeyboardVisible(true);
         if (Platform.OS === 'android') {
-          // Add a small buffer to prevent the slight overlap
-          setKeyboardHeight(e.endCoordinates.height + 12);
+          setKeyboardHeight(e.endCoordinates.height + 6);
         }
       }
     );
@@ -227,48 +293,34 @@ export default function ChatScreen() {
         if (Platform.OS === 'android') {
           setKeyboardHeight(0);
         }
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({ animated: true });
-        }, 100);
+        scrollToEnd();
       }
     );
     return () => {
       showSub.remove();
       hideSub.remove();
     };
-  }, []);
-
-  // --- Abort functionality ---
-  const abortControllerRef = useRef<AbortController | null>(null);
+  }, [scrollToEnd]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextAppState) => {
-      // Abort active requests if app goes to background
       if (nextAppState.match(/inactive|background/)) {
-        if (abortControllerRef.current) {
-          abortControllerRef.current.abort();
-        }
-        
-        // Cleanup any stuck loading messages in the store globally
+        abortControllerRef.current?.abort();
         const currentSessions = useChatStore.getState().sessions;
         currentSessions.forEach((s) => {
-          const loadingMsg = s.messages.find(m => m.isLoading);
+          const loadingMsg = s.messages.find((m) => m.isLoading);
           if (loadingMsg) {
-            useChatStore.getState().updateMessage(s.id, loadingMsg.id, '*Message stopped.*');
+            useChatStore.getState().updateMessage(s.id, loadingMsg.id, '*Generation stopped.*');
             useChatStore.getState().setMessageLoading(s.id, loadingMsg.id, false);
           }
         });
         setLoading(false);
       }
     });
-
-    return () => {
-      subscription.remove();
-    };
+    return () => subscription.remove();
   }, []);
 
   const messagesLengthRef = useRef(messages.length);
-
   useEffect(() => {
     if (messages.length > messagesLengthRef.current) {
       scrollToEnd();
@@ -276,131 +328,287 @@ export default function ChatScreen() {
     messagesLengthRef.current = messages.length;
   }, [messages.length, scrollToEnd]);
 
-  const scrollToEnd = useCallback(() => {
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
-  }, []);
-
-  const handleSend = async () => {
-    if (loading) {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
+  const sendToAI = useCallback(
+    async (sessionId: string, promptText: string, replaceAiId?: string) => {
+      if (!geminiApiKey.trim()) {
+        Alert.alert(
+          'Gemini API Key Needed',
+          'Add your Gemini API key in Settings to start chatting with Gemini Helium or Gemini 4 Hydrogen.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => router.push('/(main)/settings') },
+          ]
+        );
+        return;
       }
-      return;
-    }
 
-    const text = input.trim();
-    if (!text) return;
-
-    const isGemini = model.startsWith('gemini');
-
-    if (isGemini && !geminiApiKey) {
-      Alert.alert('API Key Required', 'Please set your Gemini API Key in Settings before using this model.', [{ text: 'OK' }]);
-      return;
-    } else if (!isGemini && !openRouterApiKey) {
-      Alert.alert('API Key Required', 'Please set your OpenRouter API Key in Settings before using this model.', [{ text: 'OK' }]);
-      return;
-    }
-
-    let sessionId = activeSessionId;
-    if (!sessionId) sessionId = createSession();
-
-    const userMsg: Message = {
-      id: Date.now().toString(),
-      role: 'user',
-      content: text,
-      createdAt: Date.now(),
-    };
-    addMessage(sessionId, userMsg);
-    setInput('');
-    scrollToEnd();
-
-    const aiMsgId = (Date.now() + 1).toString();
-    const aiMsg: Message = {
-      id: aiMsgId,
-      role: 'assistant',
-      content: '',
-      createdAt: Date.now(),
-      isLoading: true,
-      modelName: MODEL_NAMES[model] || model,
-    };
-    addMessage(sessionId, aiMsg);
-    setLoading(true);
-    scrollToEnd();
-
-    try {
-      abortControllerRef.current = new AbortController();
-
-      const currentMessages =
-        useChatStore.getState().sessions.find((s) => s.id === sessionId)?.messages ?? [];
-      const history: AIMessage[] = currentMessages
-        .filter((m) => m.content && !m.isLoading)
-        .slice(-20) // Limit history to last 20 messages to reduce payload size & latency
-        .map((m) => ({ role: m.role, content: m.content }));
-
-      const response = await AIService.sendMessage(history, model, geminiApiKey, openRouterApiKey, abortControllerRef.current.signal);
-      updateMessage(sessionId, aiMsgId, response);
-
-      if (currentMessages.filter((m) => m.role === 'user').length <= 1) {
-        const shortTitle = text.length > 35 ? text.substring(0, 35) + '…' : text;
-        renameSession(sessionId, shortTitle);
-      }
-    } catch (error: any) {
-      if (error.name === 'AbortError' || error.message?.includes('aborted')) {
-        updateMessage(sessionId, aiMsgId, `*Message stopped.*`);
+      const aiMsgId = replaceAiId ?? `${Date.now() + 1}`;
+      if (replaceAiId) {
+        updateMessage(sessionId, aiMsgId, '');
+        setMessageLoading(sessionId, aiMsgId, true);
       } else {
-        updateMessage(sessionId, aiMsgId, `⚠️ ${error.message}`);
+        addMessage(sessionId, {
+          id: aiMsgId,
+          role: 'assistant',
+          content: '',
+          createdAt: Date.now(),
+          isLoading: true,
+          modelName: getModelDisplayName(model),
+        });
       }
-    } finally {
-      abortControllerRef.current = null;
-      setLoading(false);
-      setMessageLoading(sessionId, aiMsgId, false);
+
+      setLoading(true);
       scrollToEnd();
-    }
-  };
+
+      try {
+        abortControllerRef.current = new AbortController();
+
+        const sessionMessages =
+          useChatStore.getState().sessions.find((s) => s.id === sessionId)?.messages ?? [];
+        const history: AIMessage[] = sessionMessages
+          .filter((m) => m.content && !m.isLoading && m.id !== aiMsgId)
+          .slice(-24)
+          .map((m) => ({ role: m.role, content: m.content }));
+
+        const response = await AIService.sendMessage({
+          messages: history,
+          model,
+          geminiApiKey,
+          signal: abortControllerRef.current.signal,
+        });
+
+        updateMessage(sessionId, aiMsgId, response);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+
+        if (sessionMessages.filter((m) => m.role === 'user').length <= 1 && !replaceAiId) {
+          const shortTitle =
+            promptText.length > 38 ? `${promptText.slice(0, 38)}…` : promptText;
+          renameSession(sessionId, shortTitle);
+        }
+      } catch (error: any) {
+        if (error?.name === 'AbortError' || error?.message?.includes('aborted')) {
+          updateMessage(sessionId, aiMsgId, '*Generation stopped.*');
+        } else {
+          updateMessage(sessionId, aiMsgId, `**Error:** ${error?.message ?? 'Something went wrong.'}`);
+        }
+      } finally {
+        abortControllerRef.current = null;
+        setLoading(false);
+        setMessageLoading(sessionId, aiMsgId, false);
+        scrollToEnd();
+      }
+    },
+    [
+      geminiApiKey,
+      model,
+      addMessage,
+      updateMessage,
+      setMessageLoading,
+      renameSession,
+      router,
+      scrollToEnd,
+    ]
+  );
+
+  const handleSend = useCallback(
+    async (overrideText?: string) => {
+      if (loading && !overrideText) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        abortControllerRef.current?.abort();
+        return;
+      }
+
+      const text = (overrideText ?? input).trim();
+      if (!text) return;
+
+      if (!geminiApiKey.trim()) {
+        Alert.alert(
+          'Gemini API Key Needed',
+          'Add your Gemini API key in Settings to start chatting.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => router.push('/(main)/settings') },
+          ]
+        );
+        return;
+      }
+
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      let sessionId = activeSessionId;
+      if (!sessionId) sessionId = createSession();
+
+      addMessage(sessionId, {
+        id: `${Date.now()}`,
+        role: 'user',
+        content: text,
+        createdAt: Date.now(),
+      });
+
+      if (!overrideText) setInput('');
+      scrollToEnd();
+      await sendToAI(sessionId, text);
+    },
+    [loading, input, geminiApiKey, activeSessionId, createSession, addMessage, router, scrollToEnd, sendToAI]
+  );
+
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      if (!activeSessionId) return;
+      Haptics.selectionAsync().catch(() => {});
+      deleteMessage(activeSessionId, messageId);
+    },
+    [activeSessionId, deleteMessage]
+  );
+
+  const handleRegenerate = useCallback(() => {
+    if (!activeSessionId || loading || messages.length === 0) return;
+    const lastMsg = messages[messages.length - 1];
+    if (lastMsg.role !== 'assistant') return;
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    if (!lastUser) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    sendToAI(activeSessionId, lastUser.content, lastMsg.id);
+  }, [activeSessionId, loading, messages, sendToAI]);
+
+  const lastMessageId = messages[messages.length - 1]?.id;
 
   const renderMessage = useCallback(
     ({ item }: { item: Message }) => (
-      <MessageRow item={item} sessionId={activeSessionId ?? ''} c={c} />
+      <MessageRow
+        item={item}
+        c={c}
+        onDelete={handleDeleteMessage}
+        onRegenerate={handleRegenerate}
+        canRegenerate={!loading && item.role === 'assistant' && item.id === lastMessageId}
+      />
     ),
-    [c, activeSessionId]
+    [c, handleDeleteMessage, handleRegenerate, loading, lastMessageId]
   );
 
+  const canSend = input.trim().length > 0;
+
   return (
-    <View style={[{ flex: 1, backgroundColor: c.bg, paddingBottom: Platform.OS === 'android' ? keyboardHeight : 0 }]}>
+    <View
+      style={[
+        styles.root,
+        {
+          backgroundColor: c.bg,
+          paddingBottom: Platform.OS === 'android' ? keyboardHeight : 0,
+        },
+      ]}
+    >
+      <GeminiBackdrop intensity="subtle" />
+
       <KeyboardAvoidingView
-        style={styles.container}
+        style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? headerHeight : 0}
       >
-        {/* Messages */}
+        {/* Chat Content */}
         {messages.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Animated.View entering={FadeIn.duration(600)} style={styles.emptyInner}>
-              <Image 
-                source={require('../../assets/images/icon.png')} 
-                style={styles.emptyOrb} 
-              />
-              <Text style={[styles.emptyTitle, { color: c.text }]}>How can I help you?</Text>
+          <ScrollView
+            contentContainerStyle={styles.emptyScroll}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Animated.View entering={FadeIn.duration(500)} style={styles.heroWrap}>
+              {/* API key banner */}
+              {!geminiApiKey.trim() && (
+                <TouchableOpacity
+                  onPress={() => router.push('/(main)/settings')}
+                  activeOpacity={0.8}
+                  style={[
+                    styles.keyBanner,
+                    { backgroundColor: c.primaryGlow, borderColor: c.primary + '44' },
+                  ]}
+                >
+                  <KeyRound size={15} color={c.primary} />
+                  <Text style={[styles.keyBannerText, { color: c.text }]}>
+                    Add your Gemini API key in{' '}
+                    <Text style={{ color: c.primary, fontWeight: '700' }}>Settings</Text>
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {/* Emblem */}
+              <View style={styles.orbContainer}>
+                <LinearGradient
+                  colors={c.gradientSoft}
+                  style={styles.orbHalo}
+                />
+                <LinearGradient
+                  colors={c.gradient}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.orbRing}
+                >
+                  <Image
+                    source={require('../../assets/images/icon.png')}
+                    style={styles.orbImage}
+                  />
+                </LinearGradient>
+                <View style={styles.orbSpark}>
+                  <GeminiSpark size={22} animated idSuffix="hero" />
+                </View>
+              </View>
+
+              {/* Greeting */}
+              <Text style={[styles.greetingEyebrow, { color: c.accent }]}>
+                Hello, {firstName}
+              </Text>
+              <Text style={[styles.emptyTitle, { color: c.text }]}>
+                Where should we start?
+              </Text>
               <Text style={[styles.emptySubtitle, { color: c.textSecondary }]}>
-                Ask me anything — code, ideas, analysis, writing…
+                Chatting with{' '}
+                <Text style={{ color: c.text, fontWeight: '600' }}>
+                  {activeModel?.name ?? model}
+                </Text>{' '}
+                · {activeModel?.contextWindow ?? '1M'} context
               </Text>
 
-              <View style={styles.chipsWrap}>
-                {['Explain React hooks', 'Write a Python script', 'Debug my code', 'Summarize an article'].map(
-                  (chip) => (
-                    <TouchableOpacity
-                      key={chip}
-                      style={[styles.chip, { backgroundColor: c.surfaceLight, borderColor: c.border }]}
-                      onPress={() => setInput(chip)}
-                      activeOpacity={0.7}
+              {/* Starter Grid */}
+              <View style={styles.starterGrid}>
+                {STARTER_PROMPTS.map((item, idx) => {
+                  const Icon = item.icon;
+                  return (
+                    <Animated.View
+                      key={item.title}
+                      entering={FadeInDown.delay(80 + idx * 60).duration(340)}
+                      style={styles.starterCardWrap}
                     >
-                      <Text style={[styles.chipText, { color: c.textSecondary }]}>{chip}</Text>
-                    </TouchableOpacity>
-                  )
-                )}
+                      <TouchableOpacity
+                        style={[
+                          styles.starterCard,
+                          { backgroundColor: c.surface, borderColor: c.border },
+                        ]}
+                        onPress={() => setInput(item.prompt)}
+                        activeOpacity={0.78}
+                      >
+                        <View
+                          style={[
+                            styles.starterIconWrap,
+                            { backgroundColor: item.color + '1E' },
+                          ]}
+                        >
+                          <Icon size={16} color={item.color} />
+                        </View>
+                        <Text style={[styles.starterTitle, { color: c.text }]}>
+                          {item.title}
+                        </Text>
+                        <Text
+                          style={[styles.starterPrompt, { color: c.textMuted }]}
+                          numberOfLines={2}
+                        >
+                          {item.prompt}
+                        </Text>
+                      </TouchableOpacity>
+                    </Animated.View>
+                  );
+                })}
               </View>
             </Animated.View>
-          </View>
+          </ScrollView>
         ) : (
           <FlatList
             ref={flatListRef}
@@ -417,47 +625,71 @@ export default function ChatScreen() {
           />
         )}
 
-        {/* Input Bar */}
+        {/* Floating Aurora Composer */}
         <View
           style={[
-            styles.inputBar,
+            styles.composerOuter,
             {
-              backgroundColor: c.surface,
-              borderTopColor: c.border,
-              paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom, 12),
+              paddingBottom: isKeyboardVisible ? 10 : Math.max(insets.bottom, 12),
             },
           ]}
         >
-          <TextInput
-            style={[
-              styles.textInput,
-              { backgroundColor: c.inputBg, color: c.text, borderColor: c.border },
-            ]}
-            placeholder="Message Neurova…"
-            placeholderTextColor={c.textSecondary}
-            multiline
-            maxLength={4000}
-            value={input}
-            onChangeText={setInput}
-            editable={!loading}
-          />
-          <TouchableOpacity
-            style={[
-              styles.sendBtn,
-              {
-                backgroundColor: loading ? c.danger : (input.trim() ? c.primary : c.surfaceLight),
-              },
-            ]}
-            onPress={handleSend}
-            disabled={!loading && !input.trim()}
-            activeOpacity={0.7}
+          <LinearGradient
+            colors={
+              isFocused || loading
+                ? c.gradient
+                : [c.borderStrong, c.border, c.borderStrong]
+            }
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.composerGradientBorder}
           >
-            {loading ? (
-              <View style={styles.stopIcon} />
-            ) : (
-              <Text style={[styles.sendIcon, { color: input.trim() ? '#fff' : c.textSecondary }]}>↑</Text>
-            )}
-          </TouchableOpacity>
+            <View style={[styles.composerInner, { backgroundColor: c.inputBg }]}>
+              <TextInput
+                style={[styles.textInput, { color: c.text }]}
+                placeholder={`Ask ${activeModel?.name ?? 'Neurova'}…`}
+                placeholderTextColor={c.textMuted}
+                multiline
+                maxLength={8000}
+                value={input}
+                onChangeText={setInput}
+                onFocus={() => setIsFocused(true)}
+                onBlur={() => setIsFocused(false)}
+                editable={!loading}
+              />
+
+              <TouchableOpacity
+                onPress={() => handleSend()}
+                disabled={!loading && !canSend}
+                activeOpacity={0.82}
+              >
+                {loading ? (
+                  <View style={[styles.sendBtn, { backgroundColor: c.danger }]}>
+                    <Square size={14} color="#FFFFFF" fill="#FFFFFF" />
+                  </View>
+                ) : canSend ? (
+                  <LinearGradient
+                    colors={c.gradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.sendBtn}
+                  >
+                    <ArrowUp size={20} color="#FFFFFF" strokeWidth={2.5} />
+                  </LinearGradient>
+                ) : (
+                  <View style={[styles.sendBtn, { backgroundColor: c.surfaceLight }]}>
+                    <ArrowUp size={19} color={c.textMuted} strokeWidth={2.2} />
+                  </View>
+                )}
+              </TouchableOpacity>
+            </View>
+          </LinearGradient>
+
+          {!isKeyboardVisible && (
+            <Text style={[styles.disclaimer, { color: c.textMuted }]}>
+              Neurova can make mistakes. Verify important information.
+            </Text>
+          )}
         </View>
       </KeyboardAvoidingView>
     </View>
@@ -465,98 +697,258 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  listContent: { paddingHorizontal: 16, paddingVertical: 12, paddingBottom: 8 },
-
-  // Empty state
-  emptyState: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
-  emptyInner: { alignItems: 'center' },
-  emptyOrb: {
-    width: 80, height: 80, borderRadius: 24,
-    marginBottom: 20,
-  },
-  emptyTitle: { fontSize: 24, fontWeight: '700', marginBottom: 8 },
-  emptySubtitle: { fontSize: 15, textAlign: 'center', lineHeight: 22 },
-  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 24, gap: 8 },
-  chip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 20, borderWidth: 1 },
-  chipText: { fontSize: 13, fontWeight: '500' },
-
-  // Messages
-  msgRow: { flexDirection: 'row', marginBottom: 16, alignItems: 'flex-end' },
-  avatar: {
-    width: 30, height: 30, borderRadius: 8,
-    marginRight: 8, borderWidth: 1, flexShrink: 0,
-  },
-  bubble: {
+  root: { flex: 1 },
+  flex: { flex: 1 },
+  listContent: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 20,
-  },
-  bubbleActive: {
-    opacity: 0.85,
-  },
-  msgText: { fontSize: 15, lineHeight: 22 },
-  modelNameTag: {
-    fontSize: 10,
-    fontWeight: '600',
-    alignSelf: 'flex-end',
-    marginTop: 6,
-    opacity: 0.6,
+    paddingTop: 14,
+    paddingBottom: 18,
+    gap: 20,
   },
 
-  // Action bar
-  actionBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 12,
-    borderWidth: 1,
-    marginTop: 4,
-    marginBottom: 10,
-    overflow: 'hidden',
-    alignSelf: 'flex-start',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.12,
-    shadowRadius: 8,
-    elevation: 4,
+  // Empty State
+  emptyScroll: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 24,
   },
-  actionBtn: {
+  heroWrap: {
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
+  },
+  keyBanner: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    marginBottom: 24,
   },
-  actionIcon: { fontSize: 15, color: '#8B93A7' },
-  actionLabel: { fontSize: 13, fontWeight: '600' },
-  actionDivider: { width: 1, height: 20 },
+  keyBannerText: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  orbContainer: {
+    width: 112,
+    height: 112,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 18,
+  },
+  orbHalo: {
+    position: 'absolute',
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+  },
+  orbRing: {
+    width: 78,
+    height: 78,
+    borderRadius: 24,
+    padding: 2,
+  },
+  orbImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 22,
+  },
+  orbSpark: {
+    position: 'absolute',
+    top: 8,
+    right: 6,
+  },
+  greetingEyebrow: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+    marginBottom: 4,
+  },
+  emptyTitle: {
+    fontSize: 28,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    textAlign: 'center',
+  },
+  emptySubtitle: {
+    fontSize: 13.5,
+    marginTop: 6,
+    marginBottom: 26,
+    textAlign: 'center',
+  },
+  starterGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    width: '100%',
+  },
+  starterCardWrap: {
+    width: '48.4%',
+    flexGrow: 1,
+  },
+  starterCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 14,
+    gap: 6,
+    minHeight: 112,
+  },
+  starterIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  starterTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  starterPrompt: {
+    fontSize: 12,
+    lineHeight: 16.5,
+  },
 
-  // Input bar
-  inputBar: {
+  // User Message
+  userRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  userColumn: {
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  userBubble: {
+    paddingHorizontal: 16,
+    paddingVertical: 11.5,
+    borderRadius: 22,
+    borderBottomRightRadius: 6,
+    borderWidth: 1,
+  },
+  userText: {
+    fontSize: 15.5,
+    lineHeight: 22.5,
+  },
+  userActions: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingRight: 4,
+    opacity: 0.75,
+  },
+  inlineIconBtn: {
+    padding: 3,
+  },
+
+  // AI Message (Gemini Editorial Style)
+  aiRow: {
+    width: '100%',
+    gap: 8,
+  },
+  aiHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  aiSparkWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiLabel: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  aiModelBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  aiModelBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  aiBody: {
+    paddingLeft: 34,
+  },
+  aiActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: 34,
+    marginTop: 2,
+  },
+  aiActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  aiActionText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  aiActionIconOnly: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // Floating Aurora Composer
+  composerOuter: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
+  },
+  composerGradientBorder: {
+    borderRadius: 28,
+    padding: 1.5,
+    shadowColor: '#4F8EF7',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    elevation: 8,
+  },
+  composerInner: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderTopWidth: 1,
+    borderRadius: 26.5,
+    paddingLeft: 18,
+    paddingRight: 7,
+    paddingVertical: 7,
     gap: 8,
   },
   textInput: {
     flex: 1,
-    borderRadius: 24,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    fontSize: 16,
-    maxHeight: 120,
-    minHeight: 46,
-    borderWidth: 1,
+    fontSize: 15.5,
+    lineHeight: 22,
+    maxHeight: 132,
+    minHeight: 38,
+    paddingTop: Platform.OS === 'ios' ? 8 : 6,
+    paddingBottom: Platform.OS === 'ios' ? 8 : 6,
   },
   sendBtn: {
-    width: 44, height: 44, borderRadius: 22,
-    alignItems: 'center', justifyContent: 'center',
-    shadowColor: '#4F8EF7',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2, shadowRadius: 6, elevation: 3,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  sendIcon: { fontSize: 20, fontWeight: '700' },
-  stopIcon: { width: 14, height: 14, backgroundColor: '#fff', borderRadius: 3 },
+  disclaimer: {
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 7,
+    opacity: 0.85,
+  },
 });

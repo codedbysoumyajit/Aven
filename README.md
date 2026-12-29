@@ -16,7 +16,7 @@ Neurova AI is a privacy-first, premium chat application designed to bring the po
 
 ## ✨ Current Features
 
-*   🧠 **Multi-Model Support:** Connect seamlessly to Gemini API or utilize OpenRouter to switch instantly between massive models like *Llama 3.3 70B, Qwen 3 Coder, MiniMax M2.5, and Nemotron 3 Super*.
+*   🧠 **Gemini Model Switching:** Switch seamlessly between **Gemini Helium** and **Gemini 4 Hydrogen** directly from the chat header, with unified 1M-token context support.
 *   🔐 **Local, Isolated Multi-User Profiles:** Complete offline SQLite database ensures your chat history stays exclusively on your device. Separate user profiles (plus a Guest Mode) keep conversations private and localized.
 *   🛑 **Fluid Generation Control:** Stream responses in real-time with full AbortController support. Change your mind? Stop the AI mid-sentence with zero latency.
 *   💅 **Premium Markdown & Code Rendering:** Beautifully formatted syntax highlighting, horizontal scrolling tables, blockquotes, and one-tap code copying.

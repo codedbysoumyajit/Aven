@@ -1,182 +1,338 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
+import {
+  Image,
+  Modal,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  TouchableWithoutFeedback,
+  View,
+  ScrollView,
+} from 'react-native';
 import { Drawer } from 'expo-router/drawer';
 import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
+import {
+  ChevronDown,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Search,
+  Settings,
+  SquarePen,
+  Trash2,
+  X,
+} from 'lucide-react-native';
 import { useAuthStore } from '@/src/store/useAuthStore';
-import { useChatStore } from '@/src/store/useChatStore';
-import { useTheme } from '@/src/theme/useTheme';
+import { ChatSession, useChatStore } from '@/src/store/useChatStore';
 import { useSettingsStore } from '@/src/store/useSettingsStore';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-  ScrollView,
-  Modal,
-  TouchableWithoutFeedback,
-  StyleSheet,
-  Image,
-} from 'react-native';
-import {
-  DrawerContentScrollView,
-} from '@react-navigation/drawer';
+import { useTheme } from '@/src/theme/useTheme';
+import { getModelById } from '@/src/config/models';
+import { GeminiSpark } from '@/src/components/GeminiSpark';
+import { ModelPickerModal } from '@/src/components/ModelPickerModal';
+
+function groupSessionsByDate(sessions: ChatSession[]) {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const startOfWeek = startOfToday - 7 * 86_400_000;
+
+  const groups: { label: string; items: ChatSession[] }[] = [
+    { label: 'Today', items: [] },
+    { label: 'Yesterday', items: [] },
+    { label: 'Last 7 days', items: [] },
+    { label: 'Earlier', items: [] },
+  ];
+
+  const sorted = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+
+  for (const s of sorted) {
+    if (s.updatedAt >= startOfToday) groups[0].items.push(s);
+    else if (s.updatedAt >= startOfYesterday) groups[1].items.push(s);
+    else if (s.updatedAt >= startOfWeek) groups[2].items.push(s);
+    else groups[3].items.push(s);
+  }
+
+  return groups.filter((g) => g.items.length > 0);
+}
 
 function CustomDrawerContent(props: any) {
   const logout = useAuthStore((s) => s.logout);
   const user = useAuthStore((s) => s.user);
-  const { sessions, activeSessionId, createSession, setActiveSession, deleteSession } = useChatStore();
+  const { sessions, activeSessionId, createSession, setActiveSession, deleteSession } =
+    useChatStore();
   const router = useRouter();
   const c = useTheme();
 
-  const handleLogout = () => {
-    logout();
-    router.replace('/(auth)/login');
-  };
+  const [query, setQuery] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+
+  const filteredSessions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => s.title.toLowerCase().includes(q));
+  }, [sessions, query]);
+
+  const grouped = useMemo(() => groupSessionsByDate(filteredSessions), [filteredSessions]);
+
+  const initials = useMemo(() => {
+    const name = user?.name?.trim() || 'Guest';
+    const parts = name.split(/\s+/);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return name.slice(0, 2).toUpperCase();
+  }, [user?.name]);
 
   const handleNewChat = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     createSession();
     router.push('/(main)');
     props.navigation.closeDrawer();
   };
 
   const handleSelectChat = (id: string) => {
+    Haptics.selectionAsync().catch(() => {});
     setActiveSession(id);
     router.push('/(main)');
     props.navigation.closeDrawer();
   };
 
-  const [deleteModalVisible, setDeleteModalVisible] = React.useState(false);
-  const [chatToDelete, setChatToDelete] = React.useState<{ id: string; title: string } | null>(null);
-
-  const handleDeleteChat = (id: string, title: string) => {
-    setChatToDelete({ id, title });
-    setDeleteModalVisible(true);
+  const handleLogout = async () => {
+    await logout();
+    router.replace('/(auth)/login');
   };
 
   const confirmDelete = () => {
-    if (chatToDelete) {
-      deleteSession(chatToDelete.id);
+    if (deleteTarget) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      deleteSession(deleteTarget.id);
     }
-    setDeleteModalVisible(false);
-    setChatToDelete(null);
-  };
-
-  const cancelDelete = () => {
-    setDeleteModalVisible(false);
-    setChatToDelete(null);
+    setDeleteTarget(null);
   };
 
   return (
     <View style={[styles.drawerContainer, { backgroundColor: c.drawerBg }]}>
-      {/* Header */}
-      <View style={[styles.drawerHeader, { borderBottomColor: c.border }]}>
-        <View style={styles.drawerLogoRow}>
-          <Image 
-            source={require('../../assets/images/icon.png')} 
-            style={styles.drawerLogoImage} 
-            resizeMode="contain" 
-          />
-          <View>
-            <Text style={[styles.drawerTitle, { color: c.text }]}>Neurova AI</Text>
-            <Text style={[styles.drawerSubtitle, { color: c.textSecondary }]}>
-              {user?.name ?? 'Guest'}
+      {/* Brand Header */}
+      <View style={styles.drawerHeader}>
+        <View style={styles.brandRow}>
+          <LinearGradient
+            colors={c.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.logoRing}
+          >
+            <Image
+              source={require('../../assets/images/icon.png')}
+              style={styles.logoImage}
+              resizeMode="cover"
+            />
+          </LinearGradient>
+          <View style={styles.brandText}>
+            <View style={styles.brandTitleRow}>
+              <Text style={[styles.drawerTitle, { color: c.text }]}>Neurova</Text>
+              <GeminiSpark size={14} idSuffix="drawer" />
+            </View>
+            <Text style={[styles.drawerSubtitle, { color: c.textMuted }]}>
+              Gemini Studio Client
             </Text>
           </View>
         </View>
-        <TouchableOpacity
-          style={[styles.newChatBtn, { backgroundColor: c.primary }]}
-          onPress={handleNewChat}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.newChatText}>+ New Chat</Text>
+
+        {/* New Chat Button */}
+        <TouchableOpacity onPress={handleNewChat} activeOpacity={0.85}>
+          <LinearGradient
+            colors={c.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.newChatBtn}
+          >
+            <SquarePen size={17} color="#FFFFFF" strokeWidth={2.2} />
+            <Text style={styles.newChatText}>New chat</Text>
+          </LinearGradient>
         </TouchableOpacity>
+
+        {/* Search */}
+        <View
+          style={[
+            styles.searchWrap,
+            { backgroundColor: c.surfaceLight, borderColor: c.border },
+          ]}
+        >
+          <Search size={15} color={c.textMuted} />
+          <TextInput
+            style={[styles.searchInput, { color: c.text }]}
+            placeholder="Search chats…"
+            placeholderTextColor={c.textMuted}
+            value={query}
+            onChangeText={setQuery}
+            returnKeyType="search"
+          />
+          {query.length > 0 && (
+            <TouchableOpacity onPress={() => setQuery('')} hitSlop={8}>
+              <X size={14} color={c.textMuted} />
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
-      {/* Chat List */}
-      <ScrollView style={styles.chatList} showsVerticalScrollIndicator={false}>
-        {sessions.map((session) => {
-          const isActive = session.id === activeSessionId;
-          return (
-            <TouchableOpacity
-              key={session.id}
-              style={[
-                styles.chatItem,
-                {
-                  backgroundColor: isActive ? c.primaryGlow : 'transparent',
-                  borderColor: isActive ? c.primary + '40' : 'transparent',
-                },
-              ]}
-              onPress={() => handleSelectChat(session.id)}
-              onLongPress={() => handleDeleteChat(session.id, session.title)}
-              delayLongPress={400}
-              activeOpacity={0.7}
-            >
-              <View style={styles.chatItemLeft}>
-                <Text
-                  style={[styles.chatItemText, { color: isActive ? c.primary : c.text }]}
-                  numberOfLines={1}
+      {/* Conversations */}
+      <ScrollView
+        style={styles.chatList}
+        contentContainerStyle={styles.chatListContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {grouped.map((group) => (
+          <View key={group.label} style={styles.groupWrap}>
+            <Text style={[styles.groupLabel, { color: c.textMuted }]}>{group.label}</Text>
+            {group.items.map((session) => {
+              const isActive = session.id === activeSessionId;
+              return (
+                <TouchableOpacity
+                  key={session.id}
+                  style={[
+                    styles.chatItem,
+                    {
+                      backgroundColor: isActive ? c.primaryGlow : 'transparent',
+                      borderColor: isActive ? c.primary + '38' : 'transparent',
+                    },
+                  ]}
+                  onPress={() => handleSelectChat(session.id)}
+                  onLongPress={() => setDeleteTarget({ id: session.id, title: session.title })}
+                  delayLongPress={380}
+                  activeOpacity={0.72}
                 >
-                  {session.title}
-                </Text>
-                <Text style={[styles.chatItemMeta, { color: c.textSecondary }]}>
-                  {session.messages.length} msgs
-                </Text>
-              </View>
-            </TouchableOpacity>
-          );
-        })}
-        {sessions.length === 0 && (
-          <Text style={[styles.emptyText, { color: c.textSecondary }]}>
-            No conversations yet
-          </Text>
+                  {isActive && (
+                    <LinearGradient
+                      colors={c.gradient}
+                      style={styles.activeIndicator}
+                    />
+                  )}
+                  <MessageSquare
+                    size={15}
+                    color={isActive ? c.primary : c.textMuted}
+                    strokeWidth={isActive ? 2.2 : 1.8}
+                  />
+                  <Text
+                    style={[
+                      styles.chatItemText,
+                      {
+                        color: isActive ? c.text : c.textSecondary,
+                        fontWeight: isActive ? '600' : '500',
+                      },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {session.title}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => setDeleteTarget({ id: session.id, title: session.title })}
+                    hitSlop={8}
+                    style={styles.deleteIconBtn}
+                  >
+                    <Trash2 size={14} color={c.textMuted} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ))}
+
+        {filteredSessions.length === 0 && (
+          <View style={styles.emptyWrap}>
+            <MessageSquare size={28} color={c.textMuted} strokeWidth={1.5} />
+            <Text style={[styles.emptyTitle, { color: c.textSecondary }]}>
+              {query ? 'No matching chats' : 'No conversations yet'}
+            </Text>
+            <Text style={[styles.emptySub, { color: c.textMuted }]}>
+              {query ? 'Try a different search term' : 'Tap New chat to begin'}
+            </Text>
+          </View>
         )}
       </ScrollView>
 
       {/* Footer */}
       <View style={[styles.drawerFooter, { borderTopColor: c.border }]}>
         <TouchableOpacity
-          style={styles.drawerFooterBtn}
+          style={[styles.footerAction, { backgroundColor: c.surfaceLight }]}
           onPress={() => {
             router.push('/(main)/settings');
             props.navigation.closeDrawer();
           }}
-          activeOpacity={0.7}
+          activeOpacity={0.75}
         >
-          <Text style={[styles.footerBtnText, { color: c.textSecondary }]}>⚙ Settings</Text>
+          <Settings size={17} color={c.textSecondary} />
+          <Text style={[styles.footerActionText, { color: c.text }]}>Settings</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.drawerFooterBtn} onPress={handleLogout} activeOpacity={0.7}>
-          <Text style={[styles.footerBtnText, { color: c.danger }]}>↪ Log Out</Text>
-        </TouchableOpacity>
+
+        <View style={styles.profileRow}>
+          <LinearGradient
+            colors={c.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.profileAvatar}
+          >
+            <Text style={styles.profileInitials}>{initials}</Text>
+          </LinearGradient>
+          <View style={styles.profileMeta}>
+            <Text style={[styles.profileName, { color: c.text }]} numberOfLines={1}>
+              {user?.name ?? 'Guest'}
+            </Text>
+            <Text style={[styles.profileSub, { color: c.textMuted }]} numberOfLines={1}>
+              {user?.isGuest ? 'Guest session' : user?.email || 'Local profile'}
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={handleLogout}
+            style={[styles.logoutBtn, { backgroundColor: c.dangerGlow }]}
+            activeOpacity={0.75}
+          >
+            <LogOut size={16} color={c.danger} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Delete Confirmation Modal */}
       <Modal
-        visible={deleteModalVisible}
+        visible={deleteTarget !== null}
         transparent
         animationType="fade"
-        onRequestClose={cancelDelete}
+        onRequestClose={() => setDeleteTarget(null)}
+        statusBarTranslucent
       >
-        <TouchableWithoutFeedback onPress={cancelDelete}>
-          <View style={styles.modalOverlay}>
+        <TouchableWithoutFeedback onPress={() => setDeleteTarget(null)}>
+          <View style={[styles.modalOverlay, { backgroundColor: c.overlay }]}>
             <TouchableWithoutFeedback>
-              <View style={[styles.modalContent, { backgroundColor: c.surface, borderColor: c.border }]}>
-                <View style={[styles.modalIconContainer, { backgroundColor: c.danger + '1A' }]}>
-                  <Text style={[styles.modalIcon, { color: c.danger }]}>🗑</Text>
+              <View
+                style={[
+                  styles.modalContent,
+                  { backgroundColor: c.bgElevated, borderColor: c.borderStrong },
+                ]}
+              >
+                <View style={[styles.modalIconContainer, { backgroundColor: c.dangerGlow }]}>
+                  <Trash2 size={24} color={c.danger} />
                 </View>
-                <Text style={[styles.modalTitle, { color: c.text }]}>Delete Chat</Text>
+                <Text style={[styles.modalTitle, { color: c.text }]}>Delete chat?</Text>
                 <Text style={[styles.modalMessage, { color: c.textSecondary }]}>
-                  Are you sure you want to delete <Text style={{ fontWeight: '700', color: c.text }}>"{chatToDelete?.title}"</Text>? This action cannot be undone.
+                  <Text style={{ fontWeight: '700', color: c.text }}>
+                    &ldquo;{deleteTarget?.title}&rdquo;
+                  </Text>{' '}
+                  will be permanently removed from this device.
                 </Text>
                 <View style={styles.modalActions}>
                   <TouchableOpacity
-                    style={[styles.modalBtn, styles.modalCancelBtn, { borderColor: c.border }]}
-                    onPress={cancelDelete}
+                    style={[styles.modalBtn, { borderColor: c.borderStrong, borderWidth: 1 }]}
+                    onPress={() => setDeleteTarget(null)}
+                    activeOpacity={0.75}
                   >
                     <Text style={[styles.modalBtnText, { color: c.textSecondary }]}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[styles.modalBtn, styles.modalDeleteBtn, { backgroundColor: c.danger }]}
+                    style={[styles.modalBtn, { backgroundColor: c.danger }]}
                     onPress={confirmDelete}
+                    activeOpacity={0.8}
                   >
-                    <Text style={[styles.modalBtnText, { color: '#fff' }]}>Delete</Text>
+                    <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>Delete</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -190,76 +346,315 @@ function CustomDrawerContent(props: any) {
 
 export default function MainLayout() {
   const c = useTheme();
+  const router = useRouter();
+  const model = useSettingsStore((s) => s.model);
+  const setModel = useSettingsStore((s) => s.setModel);
+  const createSession = useChatStore((s) => s.createSession);
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  const activeModel = getModelById(model);
 
   return (
-    <Drawer
-      drawerContent={(props) => <CustomDrawerContent {...props} />}
-      screenOptions={{
-        headerStyle: { backgroundColor: c.headerBg },
-        headerTintColor: c.text,
-        headerTitleStyle: { fontWeight: '600', fontSize: 18 },
-        drawerStyle: { backgroundColor: c.drawerBg, width: 300 },
-        sceneStyle: { backgroundColor: c.bg },
-      }}
-    >
-      <Drawer.Screen name="index" options={{ title: 'Neurova AI' }} />
-      <Drawer.Screen name="settings" options={{ title: 'Settings' }} />
-    </Drawer>
+    <>
+      <Drawer
+        drawerContent={(props) => <CustomDrawerContent {...props} />}
+        screenOptions={({ navigation }) => ({
+          headerStyle: {
+            backgroundColor: c.bg,
+          },
+          headerShadowVisible: false,
+          headerTintColor: c.text,
+          headerTitleStyle: { fontWeight: '700', fontSize: 17 },
+          drawerStyle: { backgroundColor: c.drawerBg, width: 304 },
+          sceneStyle: { backgroundColor: c.bg },
+          headerLeft: () => (
+            <TouchableOpacity
+              onPress={() => navigation.toggleDrawer()}
+              style={[styles.headerIconBtn, { marginLeft: 12, backgroundColor: c.surfaceLight }]}
+              activeOpacity={0.72}
+            >
+              <Menu size={19} color={c.text} />
+            </TouchableOpacity>
+          ),
+        })}
+      >
+        <Drawer.Screen
+          name="index"
+          options={{
+            headerTitleAlign: 'center',
+            headerTitle: () => (
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  setPickerOpen(true);
+                }}
+                style={[
+                  styles.modelPill,
+                  {
+                    backgroundColor: c.surface,
+                    borderColor: c.borderStrong,
+                  },
+                ]}
+                activeOpacity={0.78}
+              >
+                <GeminiSpark
+                  size={15}
+                  variant={activeModel?.accentType ?? 'default'}
+                  idSuffix="header"
+                />
+                <Text style={[styles.modelPillText, { color: c.text }]} numberOfLines={1}>
+                  {activeModel?.name ?? model}
+                </Text>
+                <ChevronDown size={14} color={c.textSecondary} />
+              </TouchableOpacity>
+            ),
+            headerRight: () => (
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  createSession();
+                  router.push('/(main)');
+                }}
+                style={[
+                  styles.headerIconBtn,
+                  { marginRight: 12, backgroundColor: c.surfaceLight },
+                ]}
+                activeOpacity={0.72}
+              >
+                <SquarePen size={18} color={c.text} />
+              </TouchableOpacity>
+            ),
+          }}
+        />
+        <Drawer.Screen
+          name="settings"
+          options={{
+            title: 'Settings',
+            headerTitleAlign: 'center',
+          }}
+        />
+      </Drawer>
+
+      <ModelPickerModal
+        visible={pickerOpen}
+        selectedModel={model}
+        onSelect={setModel}
+        onClose={() => setPickerOpen(false)}
+      />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modelPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: 220,
+  },
+  modelPillText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+
   drawerContainer: { flex: 1 },
-  drawerHeader: { paddingTop: 56, paddingHorizontal: 20, paddingBottom: 20, borderBottomWidth: 1 },
-  drawerLogoRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 20 },
-  drawerLogoImage: {
+  drawerHeader: {
+    paddingTop: 56,
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    gap: 14,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 4,
+  },
+  logoRing: {
     width: 44,
     height: 44,
-    borderRadius: 12,
-    marginRight: 12,
-  },
-  drawerTitle: { fontSize: 20, fontWeight: '800' },
-  drawerSubtitle: { fontSize: 13, marginTop: 1 },
-  newChatBtn: {
     borderRadius: 14,
-    paddingVertical: 13,
-    alignItems: 'center',
-    shadowColor: '#4F8EF7',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 4,
+    padding: 1.5,
   },
-  newChatText: { color: '#fff', fontWeight: '600', fontSize: 15 },
-  chatList: { flex: 1, paddingHorizontal: 12, paddingTop: 12 },
-  chatItem: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: 12,
-    marginBottom: 4,
-    borderWidth: 1,
+  logoImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 12.5,
+  },
+  brandText: { flex: 1 },
+  brandTitleRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 6,
   },
-  chatItemText: { fontSize: 14, fontWeight: '500', marginRight: 4 },
-  chatItemMeta: { fontSize: 11, marginTop: 1 },
-  chatItemLeft: { flex: 1, marginRight: 4 },
-  emptyText: { textAlign: 'center', marginTop: 32, fontSize: 14 },
-  drawerFooter: { paddingHorizontal: 20, paddingVertical: 16, borderTopWidth: 1, gap: 8 },
-  drawerFooterBtn: { paddingVertical: 10 },
-  footerBtnText: { fontSize: 15, fontWeight: '500' },
+  drawerTitle: { fontSize: 19, fontWeight: '800', letterSpacing: -0.3 },
+  drawerSubtitle: { fontSize: 12, fontWeight: '500', marginTop: 1 },
+  newChatBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    paddingVertical: 12.5,
+  },
+  newChatText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14.5 },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    height: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 0,
+  },
 
-  // Modal Styles
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  modalContent: { width: '100%', maxWidth: 340, borderRadius: 24, padding: 24, alignItems: 'center', borderWidth: 1, shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.2, shadowRadius: 24, elevation: 10 },
-  modalIconContainer: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
-  modalIcon: { fontSize: 24 },
-  modalTitle: { fontSize: 20, fontWeight: '700', marginBottom: 12 },
-  modalMessage: { fontSize: 15, textAlign: 'center', lineHeight: 22, marginBottom: 24 },
-  modalActions: { flexDirection: 'row', width: '100%', gap: 12 },
-  modalBtn: { flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  modalCancelBtn: { borderWidth: 1 },
-  modalDeleteBtn: {},
-  modalBtnText: { fontSize: 16, fontWeight: '600' },
+  chatList: { flex: 1 },
+  chatListContent: { paddingHorizontal: 12, paddingBottom: 16 },
+  groupWrap: { marginTop: 12 },
+  groupLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+    paddingHorizontal: 10,
+    marginBottom: 6,
+  },
+  chatItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 12,
+    marginBottom: 3,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  activeIndicator: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    bottom: 8,
+    width: 3,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 3,
+  },
+  chatItemText: { flex: 1, fontSize: 14 },
+  deleteIconBtn: { opacity: 0.55, padding: 2 },
+
+  emptyWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 56,
+    gap: 6,
+  },
+  emptyTitle: { fontSize: 14, fontWeight: '600', marginTop: 6 },
+  emptySub: { fontSize: 12.5 },
+
+  drawerFooter: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 22,
+    borderTopWidth: 1,
+    gap: 10,
+  },
+  footerAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  footerActionText: { fontSize: 14, fontWeight: '600' },
+  profileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 4,
+    paddingTop: 2,
+  },
+  profileAvatar: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileInitials: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 13,
+  },
+  profileMeta: { flex: 1 },
+  profileName: { fontSize: 13.5, fontWeight: '700' },
+  profileSub: { fontSize: 11.5, marginTop: 1 },
+  logoutBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  modalContent: {
+    width: '100%',
+    maxWidth: 340,
+    borderRadius: 26,
+    padding: 24,
+    alignItems: 'center',
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.3,
+    shadowRadius: 24,
+    elevation: 14,
+  },
+  modalIconContainer: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  modalTitle: { fontSize: 19, fontWeight: '700', marginBottom: 8 },
+  modalMessage: {
+    fontSize: 14.5,
+    textAlign: 'center',
+    lineHeight: 21,
+    marginBottom: 22,
+  },
+  modalActions: { flexDirection: 'row', width: '100%', gap: 10 },
+  modalBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBtnText: { fontSize: 15, fontWeight: '700' },
 });
