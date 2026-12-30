@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Image,
   Modal,
   StyleSheet,
   Text,
@@ -30,6 +29,7 @@ import { ChatSession, useChatStore } from '@/src/store/useChatStore';
 import { useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { getModelById } from '@/src/config/models';
+import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { GeminiSpark } from '@/src/components/GeminiSpark';
 import { ModelPickerModal } from '@/src/components/ModelPickerModal';
 
@@ -59,7 +59,7 @@ function groupSessionsByDate(sessions: ChatSession[]) {
 }
 
 function CustomDrawerContent(props: any) {
-  const logout = useAuthStore((s) => s.logout);
+  const resetProfile = useAuthStore((s) => s.resetProfile);
   const user = useAuthStore((s) => s.user);
   const { sessions, activeSessionId, createSession, setActiveSession, deleteSession } =
     useChatStore();
@@ -98,9 +98,9 @@ function CustomDrawerContent(props: any) {
     props.navigation.closeDrawer();
   };
 
-  const handleLogout = async () => {
-    await logout();
-    router.replace('/(auth)/login');
+  const handleResetProfile = async () => {
+    await resetProfile();
+    router.replace('/(auth)/onboarding');
   };
 
   const confirmDelete = () => {
@@ -116,25 +116,16 @@ function CustomDrawerContent(props: any) {
       {/* Brand Header */}
       <View style={styles.drawerHeader}>
         <View style={styles.brandRow}>
-          <LinearGradient
-            colors={c.gradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.logoRing}
-          >
-            <Image
-              source={require('../../assets/images/icon.png')}
-              style={styles.logoImage}
-              resizeMode="cover"
-            />
-          </LinearGradient>
+          <AvenAvatar size={46} status="online" showStatusDot />
           <View style={styles.brandText}>
             <View style={styles.brandTitleRow}>
-              <Text style={[styles.drawerTitle, { color: c.text }]}>Neurova</Text>
-              <GeminiSpark size={14} idSuffix="drawer" />
+              <Text style={[styles.drawerTitle, { color: c.text }]}>Aven</Text>
+              <View style={[styles.agentTag, { backgroundColor: c.accentGlow }]}>
+                <Text style={[styles.agentTagText, { color: c.accent }]}>AGENT</Text>
+              </View>
             </View>
             <Text style={[styles.drawerSubtitle, { color: c.textMuted }]}>
-              Gemini Studio Client
+              Autonomous AI Workspace
             </Text>
           </View>
         </View>
@@ -279,11 +270,11 @@ function CustomDrawerContent(props: any) {
               {user?.name ?? 'Guest'}
             </Text>
             <Text style={[styles.profileSub, { color: c.textMuted }]} numberOfLines={1}>
-              {user?.isGuest ? 'Guest session' : user?.email || 'Local profile'}
+              {user?.isGuest ? 'Guest mode · Local only' : 'Local profile'}
             </Text>
           </View>
           <TouchableOpacity
-            onPress={handleLogout}
+            onPress={handleResetProfile}
             style={[styles.logoutBtn, { backgroundColor: c.dangerGlow }]}
             activeOpacity={0.75}
           >
@@ -359,21 +350,29 @@ export default function MainLayout() {
       <Drawer
         drawerContent={(props) => <CustomDrawerContent {...props} />}
         screenOptions={({ navigation }) => ({
+          headerTransparent: true,
           headerStyle: {
-            backgroundColor: c.bg,
+            backgroundColor: 'transparent',
           },
           headerShadowVisible: false,
           headerTintColor: c.text,
-          headerTitleStyle: { fontWeight: '700', fontSize: 17 },
+          headerTitleStyle: { fontWeight: '700', fontSize: 16.5 },
           drawerStyle: { backgroundColor: c.drawerBg, width: 304 },
           sceneStyle: { backgroundColor: c.bg },
           headerLeft: () => (
             <TouchableOpacity
               onPress={() => navigation.toggleDrawer()}
-              style={[styles.headerIconBtn, { marginLeft: 12, backgroundColor: c.surfaceLight }]}
-              activeOpacity={0.72}
+              style={[
+                styles.headerIconBtn,
+                {
+                  marginLeft: 14,
+                  backgroundColor: c.surfaceGlass,
+                  borderColor: c.border,
+                },
+              ]}
+              activeOpacity={0.75}
             >
-              <Menu size={19} color={c.text} />
+              <Menu size={18} color={c.text} />
             </TouchableOpacity>
           ),
         })}
@@ -391,8 +390,8 @@ export default function MainLayout() {
                 style={[
                   styles.modelPill,
                   {
-                    backgroundColor: c.surface,
-                    borderColor: c.borderStrong,
+                    backgroundColor: c.surfaceGlass,
+                    borderColor: c.border,
                   },
                 ]}
                 activeOpacity={0.78}
@@ -417,11 +416,15 @@ export default function MainLayout() {
                 }}
                 style={[
                   styles.headerIconBtn,
-                  { marginRight: 12, backgroundColor: c.surfaceLight },
+                  {
+                    marginRight: 14,
+                    backgroundColor: c.surfaceGlass,
+                    borderColor: c.border,
+                  },
                 ]}
-                activeOpacity={0.72}
+                activeOpacity={0.75}
               >
-                <SquarePen size={18} color={c.text} />
+                <SquarePen size={17} color={c.text} />
               </TouchableOpacity>
             ),
           }}
@@ -429,8 +432,20 @@ export default function MainLayout() {
         <Drawer.Screen
           name="settings"
           options={{
-            title: 'Settings',
             headerTitleAlign: 'center',
+            headerTitle: () => (
+              <View
+                style={[
+                  styles.titlePill,
+                  {
+                    backgroundColor: c.surfaceGlass,
+                    borderColor: c.border,
+                  },
+                ]}
+              >
+                <Text style={[styles.titlePillText, { color: c.text }]}>Settings</Text>
+              </View>
+            ),
           }}
         />
       </Drawer>
@@ -447,9 +462,10 @@ export default function MainLayout() {
 
 const styles = StyleSheet.create({
   headerIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -457,14 +473,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    height: 40,
+    paddingHorizontal: 15,
     borderRadius: 999,
     borderWidth: 1,
-    maxWidth: 220,
+    maxWidth: 230,
   },
   modelPillText: {
     fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  titlePill: {
+    height: 40,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  titlePillText: {
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: -0.1,
   },
@@ -482,22 +511,21 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: 4,
   },
-  logoRing: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    padding: 1.5,
-  },
-  logoImage: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 12.5,
-  },
   brandText: { flex: 1 },
   brandTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 7,
+  },
+  agentTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  agentTagText: {
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.7,
   },
   drawerTitle: { fontSize: 19, fontWeight: '800', letterSpacing: -0.3 },
   drawerSubtitle: { fontSize: 12, fontWeight: '500', marginTop: 1 },

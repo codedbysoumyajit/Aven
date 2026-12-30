@@ -8,7 +8,9 @@ export interface Message {
   content: string;
   createdAt: number;
   isLoading?: boolean;
+  isStreaming?: boolean;
   modelName?: string;
+  durationMs?: number;
 }
 
 export interface ChatSession {
@@ -18,17 +20,30 @@ export interface ChatSession {
   updatedAt: number;
 }
 
+export interface ImportSummary {
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
 interface ChatState {
   sessions: ChatSession[];
   activeSessionId: string | null;
   createSession: () => string;
   setActiveSession: (id: string) => void;
   addMessage: (sessionId: string, message: Message) => void;
-  updateMessage: (sessionId: string, messageId: string, content: string) => void;
+  updateMessage: (
+    sessionId: string,
+    messageId: string,
+    content: string,
+    options?: { isLoading?: boolean; isStreaming?: boolean; durationMs?: number }
+  ) => void;
   setMessageLoading: (sessionId: string, messageId: string, loading: boolean) => void;
+  setMessageStreaming: (sessionId: string, messageId: string, streaming: boolean) => void;
   deleteMessage: (sessionId: string, messageId: string) => void;
   deleteSession: (id: string) => void;
   renameSession: (id: string, title: string) => void;
+  importSessions: (incoming: ChatSession[]) => ImportSummary;
 }
 
 const DEFAULT_STATE = {
@@ -38,7 +53,7 @@ const DEFAULT_STATE = {
 
 export const useChatStore = create<ChatState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       ...DEFAULT_STATE,
 
       createSession: () => {
@@ -66,14 +81,22 @@ export const useChatStore = create<ChatState>()(
           ),
         })),
 
-      updateMessage: (sessionId, messageId, content) =>
+      updateMessage: (sessionId, messageId, content, options) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
             s.id === sessionId
               ? {
                   ...s,
                   messages: s.messages.map((m) =>
-                    m.id === messageId ? { ...m, content, isLoading: false } : m
+                    m.id === messageId
+                      ? {
+                          ...m,
+                          content,
+                          isLoading: options?.isLoading ?? false,
+                          isStreaming: options?.isStreaming ?? false,
+                          durationMs: options?.durationMs ?? m.durationMs,
+                        }
+                      : m
                   ),
                 }
               : s
@@ -88,6 +111,20 @@ export const useChatStore = create<ChatState>()(
                   ...s,
                   messages: s.messages.map((m) =>
                     m.id === messageId ? { ...m, isLoading: loading } : m
+                  ),
+                }
+              : s
+          ),
+        })),
+
+      setMessageStreaming: (sessionId, messageId, streaming) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map((m) =>
+                    m.id === messageId ? { ...m, isStreaming: streaming } : m
                   ),
                 }
               : s
@@ -115,13 +152,63 @@ export const useChatStore = create<ChatState>()(
             s.id === id ? { ...s, title } : s
           ),
         })),
+
+      importSessions: (incoming) => {
+        const summary: ImportSummary = { added: 0, updated: 0, skipped: 0 };
+        set((state) => {
+          const map = new Map<string, ChatSession>();
+          for (const existing of state.sessions) {
+            map.set(existing.id, existing);
+          }
+
+          for (const next of incoming) {
+            const existing = map.get(next.id);
+            if (!existing) {
+              map.set(next.id, next);
+              summary.added += 1;
+            } else if (
+              next.messages.length > existing.messages.length ||
+              next.updatedAt > existing.updatedAt
+            ) {
+              map.set(next.id, next);
+              summary.updated += 1;
+            } else {
+              summary.skipped += 1;
+            }
+          }
+
+          const merged = Array.from(map.values()).sort(
+            (a, b) => b.updatedAt - a.updatedAt
+          );
+          return {
+            sessions: merged,
+            activeSessionId: state.activeSessionId ?? merged[0]?.id ?? null,
+          };
+        });
+        return summary;
+      },
     }),
     {
       name: 'chat-storage',
       storage: createJSONStorage(() => sqliteStorage),
-      merge: (persistedState: any, currentState: ChatState) => {
-        if (!persistedState) return { ...currentState, ...DEFAULT_STATE };
-        return { ...currentState, ...persistedState };
+      merge: (persistedState: unknown, currentState: ChatState) => {
+        if (!persistedState || typeof persistedState !== 'object') {
+          return { ...currentState, ...DEFAULT_STATE };
+        }
+        const saved = persistedState as Partial<ChatState>;
+        const sanitizedSessions: ChatSession[] = (saved.sessions ?? []).map((session) => ({
+          ...session,
+          messages: (session.messages ?? []).map((m) => ({
+            ...m,
+            isLoading: false,
+            isStreaming: false,
+          })),
+        }));
+        return {
+          ...currentState,
+          ...saved,
+          sessions: sanitizedSessions,
+        };
       },
     }
   )

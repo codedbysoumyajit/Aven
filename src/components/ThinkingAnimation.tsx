@@ -13,7 +13,11 @@ import Animated, {
 import { useTheme } from '@/src/theme/useTheme';
 import { GeminiSpark } from './GeminiSpark';
 
-const STATUS_MESSAGES = ['Thinking…', 'Analyzing context…', 'Composing response…'];
+const AGENT_PHASES = [
+  'Planning steps…',
+  'Reasoning through context…',
+  'Synthesizing answer…',
+];
 
 function AuroraBar({
   width,
@@ -31,7 +35,7 @@ function AuroraBar({
     translateX.value = withDelay(
       delay,
       withRepeat(
-        withTiming(1, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 1300, easing: Easing.inOut(Easing.ease) }),
         -1,
         false
       )
@@ -40,8 +44,8 @@ function AuroraBar({
       delay,
       withRepeat(
         withSequence(
-          withTiming(0.85, { duration: 750, easing: Easing.inOut(Easing.ease) }),
-          withTiming(0.28, { duration: 750, easing: Easing.inOut(Easing.ease) })
+          withTiming(0.88, { duration: 650, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0.24, { duration: 650, easing: Easing.inOut(Easing.ease) })
         ),
         -1,
         false
@@ -68,30 +72,31 @@ function AuroraBar({
   );
 }
 
-export function ThinkingAnimation() {
+export function ThinkingAnimation({ status }: { status?: string }) {
   const c = useTheme();
   const [labelIdx, setLabelIdx] = useState(0);
 
   useEffect(() => {
+    if (status) return;
     const id = setInterval(() => {
-      setLabelIdx((i) => (i + 1) % STATUS_MESSAGES.length);
-    }, 2400);
+      setLabelIdx((i) => (i + 1) % AGENT_PHASES.length);
+    }, 1700);
     return () => clearInterval(id);
-  }, []);
+  }, [status]);
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: c.surface, borderColor: c.border }]}>
       <View style={styles.statusRow}>
-        <GeminiSpark size={18} spinning idSuffix="thinking" />
-        <Text style={[styles.label, { color: c.textSecondary }]}>
-          {STATUS_MESSAGES[labelIdx]}
+        <GeminiSpark size={15} spinning idSuffix="thinking" />
+        <Text style={[styles.label, { color: c.text }]}>
+          {status ?? AGENT_PHASES[labelIdx]}
         </Text>
       </View>
 
       <View style={styles.barsWrap}>
         <AuroraBar width="96%" delay={0} gradient={c.gradient} />
-        <AuroraBar width="82%" delay={180} gradient={c.gradient} />
-        <AuroraBar width="60%" delay={360} gradient={c.gradient} />
+        <AuroraBar width="78%" delay={140} gradient={c.gradient} />
+        <AuroraBar width="52%" delay={280} gradient={c.gradient} />
       </View>
     </View>
   );
@@ -99,29 +104,32 @@ export function ThinkingAnimation() {
 
 const styles = StyleSheet.create({
   container: {
-    paddingVertical: 6,
-    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    gap: 10,
     width: '100%',
     maxWidth: 320,
   },
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   label: {
-    fontSize: 13.5,
+    fontSize: 12.5,
     fontWeight: '600',
     letterSpacing: 0.2,
   },
   barsWrap: {
-    gap: 8,
+    gap: 7,
   },
   barTrack: {
-    height: 9,
+    height: 6,
     borderRadius: 999,
     overflow: 'hidden',
-    backgroundColor: 'rgba(148, 163, 214, 0.10)',
+    backgroundColor: 'rgba(140, 160, 225, 0.14)',
   },
   barFill: {
     flex: 1,

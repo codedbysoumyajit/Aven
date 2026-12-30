@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Linking,
   ScrollView,
   StyleSheet,
@@ -11,37 +12,61 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { useHeaderHeight } from '@react-navigation/elements';
 import {
   Check,
   ClipboardPaste,
   Cpu,
+  Database,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Moon,
   Palette,
+  Pencil,
   ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
+  Upload,
+  X,
   Zap,
 } from 'lucide-react-native';
 import { AI_MODELS } from '@/src/config/models';
+import { ChatBackupService } from '@/src/services/ChatBackupService';
 import { useAuthStore } from '@/src/store/useAuthStore';
+import { useChatStore } from '@/src/store/useChatStore';
 import { ThemeMode, useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
+import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
-import { GeminiSpark } from '@/src/components/GeminiSpark';
+import { TopBarFade } from '@/src/components/TopBarFade';
+
+type BackupNotice = { type: 'success' | 'error'; text: string } | null;
 
 export default function SettingsScreen() {
   const { theme, setTheme, model, setModel, geminiApiKey, setGeminiApiKey } =
     useSettingsStore();
   const user = useAuthStore((s) => s.user);
+  const updateName = useAuthStore((s) => s.updateName);
+  const sessions = useChatStore((s) => s.sessions);
+  const importSessions = useChatStore((s) => s.importSessions);
   const c = useTheme();
+  const headerHeight = useHeaderHeight();
+
   const [showKey, setShowKey] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(user?.name ?? '');
+  const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
+  const [backupNotice, setBackupNotice] = useState<BackupNotice>(null);
 
   const hasKey = geminiApiKey.trim().length > 0;
+  const totalMessages = useMemo(
+    () => sessions.reduce((acc, s) => acc + s.messages.length, 0),
+    [sessions]
+  );
 
   const handleThemeSelect = (next: ThemeMode) => {
     Haptics.selectionAsync().catch(() => {});
@@ -61,12 +86,81 @@ export default function SettingsScreen() {
     }
   };
 
+  const handleStartEditName = () => {
+    setDraftName(user?.name ?? '');
+    setEditingName(true);
+  };
+
+  const handleSaveName = async () => {
+    const trimmed = draftName.trim();
+    if (!trimmed) {
+      setEditingName(false);
+      return;
+    }
+    await updateName(trimmed);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setEditingName(false);
+  };
+
+  const handleExport = async () => {
+    if (backupBusy) return;
+    setBackupNotice(null);
+    setBackupBusy('export');
+    try {
+      const result = await ChatBackupService.exportChats(sessions);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setBackupNotice({
+        type: 'success',
+        text: `Exported ${result.count} chat${result.count === 1 ? '' : 's'} (${result.filename}).`,
+      });
+    } catch (error: any) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      setBackupNotice({
+        type: 'error',
+        text: error?.message ?? 'Failed to export chats.',
+      });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleImport = async () => {
+    if (backupBusy) return;
+    setBackupNotice(null);
+    setBackupBusy('import');
+    try {
+      const incoming = await ChatBackupService.pickAndParseBackup();
+      if (!incoming) {
+        setBackupBusy(null);
+        return;
+      }
+      const summary = importSessions(incoming);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      const parts: string[] = [];
+      if (summary.added > 0) parts.push(`${summary.added} added`);
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.skipped > 0) parts.push(`${summary.skipped} unchanged`);
+      setBackupNotice({
+        type: 'success',
+        text: `Import complete: ${parts.join(', ') || 'no changes'}.`,
+      });
+    } catch (error: any) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      setBackupNotice({
+        type: 'error',
+        text: error?.message ?? 'Failed to import chats.',
+      });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
   return (
     <View style={[styles.root, { backgroundColor: c.bg }]}>
       <GeminiBackdrop intensity="subtle" />
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingTop: headerHeight + 12 }]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
@@ -77,25 +171,59 @@ export default function SettingsScreen() {
             { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
-          <LinearGradient
-            colors={c.gradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.profileAvatar}
-          >
-            <GeminiSpark size={20} idSuffix="settings" />
-          </LinearGradient>
-          <View style={styles.profileInfo}>
-            <Text style={[styles.profileName, { color: c.text }]}>
-              {user?.name ?? 'Guest'}
-            </Text>
-            <Text style={[styles.profileSub, { color: c.textSecondary }]}>
-              {user?.isGuest ? 'Guest profile · Stored locally' : user?.email ?? 'Local profile'}
-            </Text>
-          </View>
-          <View style={[styles.versionChip, { backgroundColor: c.surfaceLight }]}>
-            <Text style={[styles.versionText, { color: c.textSecondary }]}>v1.0</Text>
-          </View>
+          <AvenAvatar size={48} status="online" showStatusDot />
+          {editingName ? (
+            <View style={styles.editNameRow}>
+              <TextInput
+                style={[
+                  styles.editNameInput,
+                  {
+                    backgroundColor: c.inputBg,
+                    color: c.text,
+                    borderColor: c.primary,
+                  },
+                ]}
+                value={draftName}
+                onChangeText={setDraftName}
+                onSubmitEditing={handleSaveName}
+                autoFocus
+                maxLength={32}
+                placeholder="Your name"
+                placeholderTextColor={c.textMuted}
+                returnKeyType="done"
+              />
+              <TouchableOpacity
+                onPress={handleSaveName}
+                style={[styles.editActionBtn, { backgroundColor: c.primaryGlow }]}
+              >
+                <Check size={16} color={c.primary} strokeWidth={2.5} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setEditingName(false)}
+                style={[styles.editActionBtn, { backgroundColor: c.surfaceLight }]}
+              >
+                <X size={16} color={c.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <>
+              <View style={styles.profileInfo}>
+                <Text style={[styles.profileName, { color: c.text }]}>
+                  {user?.name ?? 'Guest'}
+                </Text>
+                <Text style={[styles.profileSub, { color: c.textSecondary }]}>
+                  {user?.isGuest ? 'Guest · Local Aven profile' : 'Local Aven profile'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={handleStartEditName}
+                style={[styles.editTriggerBtn, { backgroundColor: c.surfaceLight }]}
+                activeOpacity={0.75}
+              >
+                <Pencil size={14} color={c.textSecondary} />
+              </TouchableOpacity>
+            </>
+          )}
         </View>
 
         {/* Appearance */}
@@ -150,8 +278,8 @@ export default function SettingsScreen() {
             const isActive = model === m.id;
             const isHelium = m.accentType === 'helium';
             const gradColors: [string, string] = isHelium
-              ? ['#2DD4F7', '#9B6BFF']
-              : ['#34D399', '#4F8EF7'];
+              ? ['#00D4FF', '#B84DFF']
+              : ['#34D399', '#5B7CFA'];
 
             const inner = (
               <View style={styles.modelRow}>
@@ -329,6 +457,113 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {/* Data & Backup */}
+        <View style={styles.sectionHeader}>
+          <Database size={15} color={c.accent} />
+          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>
+            Chats Backup
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.backupCard,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          <View style={styles.backupHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.backupTitle, { color: c.text }]}>
+                Import &amp; Export
+              </Text>
+              <Text style={[styles.backupSub, { color: c.textSecondary }]}>
+                Save or restore conversations as a local JSON file. Imports merge cleanly without wiping existing chats.
+              </Text>
+            </View>
+            <View style={[styles.statsPill, { backgroundColor: c.surfaceLight }]}>
+              <Text style={[styles.statsText, { color: c.accent }]}>
+                {sessions.length}
+              </Text>
+              <Text style={[styles.statsLabel, { color: c.textMuted }]}>
+                {sessions.length === 1 ? 'chat' : 'chats'}
+              </Text>
+            </View>
+          </View>
+
+          <Text style={[styles.backupMeta, { color: c.textMuted }]}>
+            {totalMessages} total message{totalMessages === 1 ? '' : 's'} stored locally
+          </Text>
+
+          <View style={styles.backupActions}>
+            <TouchableOpacity
+              style={[
+                styles.backupBtn,
+                {
+                  backgroundColor: c.accentGlow,
+                  borderColor: c.accent + '44',
+                  opacity: backupBusy ? 0.6 : 1,
+                },
+              ]}
+              onPress={handleExport}
+              disabled={backupBusy !== null}
+              activeOpacity={0.78}
+            >
+              {backupBusy === 'export' ? (
+                <ActivityIndicator size="small" color={c.accent} />
+              ) : (
+                <Download size={16} color={c.accent} />
+              )}
+              <Text style={[styles.backupBtnText, { color: c.accent }]}>Export</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.backupBtn,
+                {
+                  backgroundColor: c.primaryGlow,
+                  borderColor: c.primary + '44',
+                  opacity: backupBusy ? 0.6 : 1,
+                },
+              ]}
+              onPress={handleImport}
+              disabled={backupBusy !== null}
+              activeOpacity={0.78}
+            >
+              {backupBusy === 'import' ? (
+                <ActivityIndicator size="small" color={c.primary} />
+              ) : (
+                <Upload size={16} color={c.primary} />
+              )}
+              <Text style={[styles.backupBtnText, { color: c.primary }]}>Import</Text>
+            </TouchableOpacity>
+          </View>
+
+          {backupNotice && (
+            <View
+              style={[
+                styles.noticeBox,
+                {
+                  backgroundColor:
+                    backupNotice.type === 'success'
+                      ? 'rgba(45, 212, 191, 0.12)'
+                      : c.dangerGlow,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.noticeText,
+                  {
+                    color:
+                      backupNotice.type === 'success' ? c.success : c.danger,
+                  },
+                ]}
+              >
+                {backupNotice.text}
+              </Text>
+            </View>
+          )}
+        </View>
+
         {/* Privacy note */}
         <View
           style={[
@@ -338,11 +573,12 @@ export default function SettingsScreen() {
         >
           <ShieldCheck size={18} color={c.success} />
           <Text style={[styles.privacyText, { color: c.textSecondary }]}>
-            Your API key and conversations are stored exclusively in an isolated local SQLite
-            database on this device.
+            Your API key, profile name, and conversations are stored exclusively in an
+            isolated local SQLite database on this device.
           </Text>
         </View>
       </ScrollView>
+      <TopBarFade />
     </View>
   );
 }
@@ -351,7 +587,7 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   content: {
     padding: 18,
-    paddingBottom: 42,
+    paddingBottom: 44,
   },
 
   profileCard: {
@@ -362,22 +598,38 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 16,
   },
-  profileAvatar: {
-    width: 46,
-    height: 46,
-    borderRadius: 15,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   profileInfo: { flex: 1 },
   profileName: { fontSize: 16, fontWeight: '700' },
   profileSub: { fontSize: 12.5, marginTop: 2 },
-  versionChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
+  editTriggerBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  versionText: { fontSize: 11.5, fontWeight: '700' },
+  editNameRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  editNameInput: {
+    flex: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  editActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 
   sectionHeader: {
     flexDirection: 'row',
@@ -498,6 +750,78 @@ const styles = StyleSheet.create({
     borderRadius: 11,
   },
   keyHelperText: { fontSize: 12.5, fontWeight: '600' },
+
+  backupCard: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 16,
+    gap: 12,
+  },
+  backupHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  backupTitle: {
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  backupSub: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    marginTop: 3,
+  },
+  statsPill: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+    minWidth: 54,
+  },
+  statsText: {
+    fontSize: 17,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  statsLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  backupMeta: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  backupActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  backupBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12.5,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  backupBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  noticeBox: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  noticeText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
 
   privacyCard: {
     flexDirection: 'row',

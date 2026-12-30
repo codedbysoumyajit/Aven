@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="assets/images/icon.png" width="120" alt="Neurova AI Logo" />
-  <h1>Neurova AI</h1>
-  <p><strong>A secure, multi-model, multi-user AI companion for iOS & Android.</strong></p>
+  <img src="assets/images/aven-avatar.png" width="120" alt="Aven Logo" />
+  <h1>Aven</h1>
+  <p><strong>A private, real-time agentic AI companion for iOS & Android.</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/Platform-Android%20%7C%20iOS-blue?style=for-the-badge&logo=android" alt="Platform" />
@@ -12,7 +12,7 @@
 
 <br />
 
-Neurova AI is a privacy-first, premium chat application designed to bring the power of multiple state-of-the-art LLMs right to your pocket. Built with React Native and Expo, it features isolated multi-user local storage, fluid native gesture handling, and a zero-compromise beautiful dark interface.
+Aven is a privacy-first, agentic AI chat application designed to bring the power of Gemini models right to your pocket. Built with React Native and Expo, it features real-time token streaming, isolated multi-user local storage, fluid native gesture handling, and a futuristic dark interface.
 
 ## ✨ Current Features
 
@@ -27,7 +27,7 @@ Neurova AI is a privacy-first, premium chat application designed to bring the po
 
 ## 🗺️ Roadmap & Future Vision
 
-Neurova AI is actively evolving. Our goal is to bring advanced, multi-modal, and edge-computed AI capabilities to mobile devices without compromising on battery or speed.
+Aven is actively evolving. Our goal is to bring advanced, multi-modal, and edge-computed AI capabilities to mobile devices without compromising on battery or speed.
 
 - [ ] **AI Memory Persistence:** The model will learn your preferences, code styles, and context across multiple distinct chat sessions.
 - [ ] **Image Generation:** Native text-to-image synthesis straight within the chat bubble.

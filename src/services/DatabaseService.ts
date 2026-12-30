@@ -6,6 +6,7 @@ export const getDB = async () => {
   if (dbPromise) return dbPromise;
   
   dbPromise = (async () => {
+    // Keep existing database filename so upgraded users retain local chats & API keys.
     const db = await SQLite.openDatabaseAsync('neurova.db');
     await db.execAsync(`
       PRAGMA journal_mode = WAL;

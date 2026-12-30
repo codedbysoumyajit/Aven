@@ -11,7 +11,8 @@ import {
   Alert,
   Keyboard,
   AppState,
-  Image,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   ScrollView,
   useWindowDimensions,
 } from 'react-native';
@@ -19,21 +20,29 @@ import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import { useHeaderHeight } from '@react-navigation/elements';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowUp,
+  Bug,
   Check,
-  Code2,
   Copy,
-  FileText,
   KeyRound,
-  Lightbulb,
+  Radar,
   RotateCcw,
-  Sparkles,
   Square,
+  Terminal,
   Trash2,
+  Workflow,
 } from 'lucide-react-native';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore, Message } from '@/src/store/useChatStore';
@@ -43,35 +52,84 @@ import { AIService, AIMessage } from '@/src/services/AIService';
 import { getModelById, getModelDisplayName } from '@/src/config/models';
 import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
 import { MarkdownRenderer } from '@/src/components/MarkdownRenderer';
+import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
-import { GeminiSpark } from '@/src/components/GeminiSpark';
+import { TopBarFade } from '@/src/components/TopBarFade';
 
-const STARTER_PROMPTS = [
+const AGENT_TASKS = [
   {
-    icon: Code2,
-    title: 'Write clean code',
-    prompt: 'Write a concise TypeScript debounce utility with full type inference.',
-    color: '#38BDF8',
+    icon: Terminal,
+    title: 'Build & ship',
+    prompt: 'Write a clean TypeScript debounce utility with full type inference and edge-case handling.',
+    color: '#00D4FF',
   },
   {
-    icon: Lightbulb,
-    title: 'Brainstorm ideas',
-    prompt: 'Give me 5 futuristic weekend app ideas powered by multimodal AI.',
-    color: '#A855F7',
+    icon: Radar,
+    title: 'Deep research',
+    prompt: 'Break down how transformer attention works using a crisp, memorable mental model.',
+    color: '#B84DFF',
   },
   {
-    icon: Sparkles,
-    title: 'Explain simply',
-    prompt: 'Explain how transformer attention works using an intuitive analogy.',
-    color: '#4F8EF7',
+    icon: Workflow,
+    title: 'Plan & execute',
+    prompt: 'Create a step-by-step launch plan for shipping a new AI mobile app this weekend.',
+    color: '#5B7CFA',
   },
   {
-    icon: FileText,
-    title: 'Draft & polish',
-    prompt: 'Help me write a crisp, confident launch announcement for my mobile app.',
+    icon: Bug,
+    title: 'Debug & optimize',
+    prompt: 'What are the top causes of React Native FlatList jank and how do I fix each one?',
     color: '#2DD4BF',
   },
 ];
+
+function formatDuration(ms?: number): string | null {
+  if (!ms || ms <= 0) return null;
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+// ─── Streaming Cursor Pulse ──────────────────────────────────────────────────
+
+function StreamingPulse({ colors }: { colors: [string, string, string] }) {
+  const scale = useSharedValue(1);
+  const opacity = useSharedValue(0.95);
+
+  useEffect(() => {
+    scale.value = withRepeat(
+      withSequence(
+        withTiming(1.35, { duration: 480 }),
+        withTiming(0.85, { duration: 480 })
+      ),
+      -1,
+      false
+    );
+    opacity.value = withRepeat(
+      withSequence(
+        withTiming(0.45, { duration: 480 }),
+        withTiming(1, { duration: 480 })
+      ),
+      -1,
+      false
+    );
+  }, [opacity, scale]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
+  }));
+
+  return (
+    <Animated.View style={[styles.streamPulseWrap, animStyle]}>
+      <LinearGradient
+        colors={colors}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.streamPulseDot}
+      />
+    </Animated.View>
+  );
+}
 
 // ─── Single Message Row ───────────────────────────────────────────────────────
 
@@ -82,15 +140,18 @@ const MessageRow = React.memo(
     onDelete,
     onRegenerate,
     canRegenerate,
+    thinkingStatus,
   }: {
     item: Message;
     c: ReturnType<typeof useTheme>;
     onDelete: (messageId: string) => void;
     onRegenerate?: () => void;
     canRegenerate: boolean;
+    thinkingStatus?: string;
   }) => {
     const [copied, setCopied] = useState(false);
     const isUser = item.role === 'user';
+    const isActive = Boolean(item.isLoading || item.isStreaming);
     const { width } = useWindowDimensions();
     const maxUserWidth = Math.min(width * 0.82, 560);
 
@@ -144,23 +205,19 @@ const MessageRow = React.memo(
       );
     }
 
+    const avatarStatus = item.isLoading
+      ? 'thinking'
+      : item.isStreaming
+        ? 'streaming'
+        : 'idle';
+    const durationLabel = !isActive ? formatDuration(item.durationMs) : null;
+
     return (
       <Animated.View entering={FadeInDown.duration(260)} style={styles.aiRow}>
-        {/* Header with glowing spark + model tag */}
+        {/* Header with living Aven avatar + model & telemetry badges */}
         <View style={styles.aiHeader}>
-          <View
-            style={[
-              styles.aiSparkWrap,
-              { backgroundColor: c.surfaceLight, borderColor: c.border },
-            ]}
-          >
-            <GeminiSpark
-              size={15}
-              spinning={Boolean(item.isLoading)}
-              idSuffix={`msg_${item.id}`}
-            />
-          </View>
-          <Text style={[styles.aiLabel, { color: c.text }]}>Neurova</Text>
+          <AvenAvatar size={30} status={avatarStatus} active={isActive} />
+          <Text style={[styles.aiLabel, { color: c.text }]}>Aven</Text>
           {item.modelName && (
             <View style={[styles.aiModelBadge, { backgroundColor: c.surfaceLight }]}>
               <Text style={[styles.aiModelBadgeText, { color: c.textSecondary }]}>
@@ -168,19 +225,33 @@ const MessageRow = React.memo(
               </Text>
             </View>
           )}
+          {item.isStreaming && (
+            <View style={[styles.liveBadge, { backgroundColor: c.accentGlow }]}>
+              <View style={[styles.liveDot, { backgroundColor: c.accent }]} />
+              <Text style={[styles.liveBadgeText, { color: c.accent }]}>LIVE</Text>
+            </View>
+          )}
+          {durationLabel && (
+            <Text style={[styles.durationText, { color: c.textMuted }]}>
+              {durationLabel}
+            </Text>
+          )}
         </View>
 
         {/* Body */}
         <View style={styles.aiBody}>
           {item.isLoading ? (
-            <ThinkingAnimation />
+            <ThinkingAnimation status={thinkingStatus} />
           ) : (
-            <MarkdownRenderer content={item.content} />
+            <View style={styles.aiContentWrap}>
+              <MarkdownRenderer content={item.content} />
+              {item.isStreaming && <StreamingPulse colors={c.gradient} />}
+            </View>
           )}
         </View>
 
         {/* Actions */}
-        {!item.isLoading && Boolean(item.content) && (
+        {!isActive && Boolean(item.content) && (
           <View style={styles.aiActions}>
             <TouchableOpacity
               onPress={handleCopy}
@@ -231,6 +302,9 @@ const MessageRow = React.memo(
     prev.item.id === next.item.id &&
     prev.item.content === next.item.content &&
     prev.item.isLoading === next.item.isLoading &&
+    prev.item.isStreaming === next.item.isStreaming &&
+    prev.item.durationMs === next.item.durationMs &&
+    prev.thinkingStatus === next.thinkingStatus &&
     prev.canRegenerate === next.canRegenerate &&
     prev.c === next.c
 );
@@ -242,10 +316,14 @@ export default function ChatScreen() {
   const [input, setInput] = useState('');
   const [isFocused, setIsFocused] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [thinkingStatus, setThinkingStatus] = useState<string | undefined>(undefined);
   const [isKeyboardVisible, setKeyboardVisible] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const flatListRef = useRef<FlatList<Message>>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isNearBottomRef = useRef(true);
+  const streamedContentRef = useRef<string>('');
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
@@ -256,6 +334,7 @@ export default function ChatScreen() {
     addMessage,
     updateMessage,
     setMessageLoading,
+    setMessageStreaming,
     deleteMessage,
     renameSession,
   } = useChatStore();
@@ -272,8 +351,22 @@ export default function ChatScreen() {
   const activeModel = getModelById(model);
   const firstName = user?.name?.trim().split(/\s+/)[0] || 'there';
 
-  const scrollToEnd = useCallback(() => {
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 90);
+  const scrollToEnd = useCallback((animated = true) => {
+    setTimeout(() => flatListRef.current?.scrollToEnd({ animated }), 60);
+  }, []);
+
+  const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom =
+      contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    isNearBottomRef.current = distanceFromBottom < 120;
+  }, []);
+
+  const clearFlushTimer = useCallback(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -306,19 +399,32 @@ export default function ChatScreen() {
     const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (nextAppState.match(/inactive|background/)) {
         abortControllerRef.current?.abort();
+        clearFlushTimer();
         const currentSessions = useChatStore.getState().sessions;
         currentSessions.forEach((s) => {
-          const loadingMsg = s.messages.find((m) => m.isLoading);
-          if (loadingMsg) {
-            useChatStore.getState().updateMessage(s.id, loadingMsg.id, '*Generation stopped.*');
-            useChatStore.getState().setMessageLoading(s.id, loadingMsg.id, false);
-          }
+          s.messages.forEach((m) => {
+            if (m.isLoading || m.isStreaming) {
+              const finalContent = m.content.trim()
+                ? m.content
+                : '*Generation stopped.*';
+              useChatStore
+                .getState()
+                .updateMessage(s.id, m.id, finalContent, {
+                  isLoading: false,
+                  isStreaming: false,
+                });
+            }
+          });
         });
         setLoading(false);
+        setThinkingStatus(undefined);
       }
     });
-    return () => subscription.remove();
-  }, []);
+    return () => {
+      subscription.remove();
+      clearFlushTimer();
+    };
+  }, [clearFlushTimer]);
 
   const messagesLengthRef = useRef(messages.length);
   useEffect(() => {
@@ -343,9 +449,17 @@ export default function ChatScreen() {
       }
 
       const aiMsgId = replaceAiId ?? `${Date.now() + 1}`;
+      const startedAt = Date.now();
+      streamedContentRef.current = '';
+      clearFlushTimer();
+      setThinkingStatus(undefined);
+      isNearBottomRef.current = true;
+
       if (replaceAiId) {
-        updateMessage(sessionId, aiMsgId, '');
-        setMessageLoading(sessionId, aiMsgId, true);
+        updateMessage(sessionId, aiMsgId, '', {
+          isLoading: true,
+          isStreaming: false,
+        });
       } else {
         addMessage(sessionId, {
           id: aiMsgId,
@@ -353,12 +467,25 @@ export default function ChatScreen() {
           content: '',
           createdAt: Date.now(),
           isLoading: true,
+          isStreaming: false,
           modelName: getModelDisplayName(model),
         });
       }
 
       setLoading(true);
       scrollToEnd();
+
+      const flushChunk = () => {
+        flushTimerRef.current = null;
+        if (!streamedContentRef.current) return;
+        updateMessage(sessionId, aiMsgId, streamedContentRef.current, {
+          isLoading: false,
+          isStreaming: true,
+        });
+        if (isNearBottomRef.current) {
+          flatListRef.current?.scrollToEnd({ animated: false });
+        }
+      };
 
       try {
         abortControllerRef.current = new AbortController();
@@ -370,14 +497,37 @@ export default function ChatScreen() {
           .slice(-24)
           .map((m) => ({ role: m.role, content: m.content }));
 
-        const response = await AIService.sendMessage({
+        const finalText = await AIService.streamMessage({
           messages: history,
           model,
           geminiApiKey,
           signal: abortControllerRef.current.signal,
+          onStatus: (status) => {
+            if (status === 'thinking') {
+              setThinkingStatus('Reasoning…');
+            } else {
+              setThinkingStatus(undefined);
+            }
+          },
+          onChunk: (accumulated) => {
+            const isFirstChunk = streamedContentRef.current.length === 0;
+            streamedContentRef.current = accumulated;
+            if (isFirstChunk) {
+              // Render first token immediately for instant feedback
+              clearFlushTimer();
+              flushChunk();
+            } else if (!flushTimerRef.current) {
+              flushTimerRef.current = setTimeout(flushChunk, 32);
+            }
+          },
         });
 
-        updateMessage(sessionId, aiMsgId, response);
+        clearFlushTimer();
+        updateMessage(sessionId, aiMsgId, finalText || streamedContentRef.current, {
+          isLoading: false,
+          isStreaming: false,
+          durationMs: Date.now() - startedAt,
+        });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
         if (sessionMessages.filter((m) => m.role === 'user').length <= 1 && !replaceAiId) {
@@ -386,16 +536,38 @@ export default function ChatScreen() {
           renameSession(sessionId, shortTitle);
         }
       } catch (error: any) {
+        clearFlushTimer();
+        const partial = streamedContentRef.current.trim();
         if (error?.name === 'AbortError' || error?.message?.includes('aborted')) {
-          updateMessage(sessionId, aiMsgId, '*Generation stopped.*');
+          updateMessage(
+            sessionId,
+            aiMsgId,
+            partial ? streamedContentRef.current : '*Generation stopped.*',
+            { isLoading: false, isStreaming: false }
+          );
+        } else if (partial) {
+          updateMessage(
+            sessionId,
+            aiMsgId,
+            `${streamedContentRef.current}\n\n**Error:** ${error?.message ?? 'Stream interrupted.'}`,
+            { isLoading: false, isStreaming: false }
+          );
         } else {
-          updateMessage(sessionId, aiMsgId, `**Error:** ${error?.message ?? 'Something went wrong.'}`);
+          updateMessage(
+            sessionId,
+            aiMsgId,
+            `**Error:** ${error?.message ?? 'Something went wrong.'}`,
+            { isLoading: false, isStreaming: false }
+          );
         }
       } finally {
+        clearFlushTimer();
         abortControllerRef.current = null;
         setLoading(false);
+        setThinkingStatus(undefined);
         setMessageLoading(sessionId, aiMsgId, false);
-        scrollToEnd();
+        setMessageStreaming(sessionId, aiMsgId, false);
+        if (isNearBottomRef.current) scrollToEnd();
       }
     },
     [
@@ -404,9 +576,11 @@ export default function ChatScreen() {
       addMessage,
       updateMessage,
       setMessageLoading,
+      setMessageStreaming,
       renameSession,
       router,
       scrollToEnd,
+      clearFlushTimer,
     ]
   );
 
@@ -479,10 +653,11 @@ export default function ChatScreen() {
         c={c}
         onDelete={handleDeleteMessage}
         onRegenerate={handleRegenerate}
+        thinkingStatus={item.isLoading ? thinkingStatus : undefined}
         canRegenerate={!loading && item.role === 'assistant' && item.id === lastMessageId}
       />
     ),
-    [c, handleDeleteMessage, handleRegenerate, loading, lastMessageId]
+    [c, handleDeleteMessage, handleRegenerate, loading, lastMessageId, thinkingStatus]
   );
 
   const canSend = input.trim().length > 0;
@@ -502,12 +677,15 @@ export default function ChatScreen() {
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? headerHeight : 0}
+        keyboardVerticalOffset={0}
       >
         {/* Chat Content */}
         {messages.length === 0 ? (
           <ScrollView
-            contentContainerStyle={styles.emptyScroll}
+            contentContainerStyle={[
+              styles.emptyScroll,
+              { paddingTop: headerHeight + 16 },
+            ]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
           >
@@ -530,46 +708,34 @@ export default function ChatScreen() {
                 </TouchableOpacity>
               )}
 
-              {/* Emblem */}
+              {/* Aven Agent Hero */}
               <View style={styles.orbContainer}>
-                <LinearGradient
-                  colors={c.gradientSoft}
-                  style={styles.orbHalo}
-                />
-                <LinearGradient
-                  colors={c.gradient}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.orbRing}
-                >
-                  <Image
-                    source={require('../../assets/images/icon.png')}
-                    style={styles.orbImage}
-                  />
-                </LinearGradient>
-                <View style={styles.orbSpark}>
-                  <GeminiSpark size={22} animated idSuffix="hero" />
-                </View>
+                <AvenAvatar size={96} status="online" showHalo showStatusDot />
+              </View>
+
+              <View
+                style={[
+                  styles.agentStatusChip,
+                  { backgroundColor: c.accentGlow, borderColor: c.accent + '40' },
+                ]}
+              >
+                <View style={[styles.agentStatusDot, { backgroundColor: c.accent }]} />
+                <Text style={[styles.agentStatusText, { color: c.accent }]}>
+                  AVEN READY · {activeModel?.shortName?.toUpperCase() ?? 'GEMINI'}
+                </Text>
               </View>
 
               {/* Greeting */}
-              <Text style={[styles.greetingEyebrow, { color: c.accent }]}>
-                Hello, {firstName}
-              </Text>
               <Text style={[styles.emptyTitle, { color: c.text }]}>
-                Where should we start?
+                Hey {firstName}, I&apos;m Aven
               </Text>
               <Text style={[styles.emptySubtitle, { color: c.textSecondary }]}>
-                Chatting with{' '}
-                <Text style={{ color: c.text, fontWeight: '600' }}>
-                  {activeModel?.name ?? model}
-                </Text>{' '}
-                · {activeModel?.contextWindow ?? '1M'} context
+                What are we building today? · {activeModel?.contextWindow ?? '1M'} context
               </Text>
 
-              {/* Starter Grid */}
+              {/* Agentic Task Grid */}
               <View style={styles.starterGrid}>
-                {STARTER_PROMPTS.map((item, idx) => {
+                {AGENT_TASKS.map((item, idx) => {
                   const Icon = item.icon;
                   return (
                     <Animated.View
@@ -615,7 +781,12 @@ export default function ChatScreen() {
             data={messages}
             renderItem={renderMessage}
             keyExtractor={(item) => item.id}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingTop: headerHeight + 12 },
+            ]}
+            onScroll={handleScroll}
+            scrollEventThrottle={16}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             initialNumToRender={15}
@@ -624,6 +795,8 @@ export default function ChatScreen() {
             removeClippedSubviews={Platform.OS === 'android'}
           />
         )}
+
+        <TopBarFade />
 
         {/* Floating Aurora Composer */}
         <View
@@ -647,7 +820,7 @@ export default function ChatScreen() {
             <View style={[styles.composerInner, { backgroundColor: c.inputBg }]}>
               <TextInput
                 style={[styles.textInput, { color: c.text }]}
-                placeholder={`Ask ${activeModel?.name ?? 'Neurova'}…`}
+                placeholder={`Ask Aven (${activeModel?.shortName ?? 'AI'})…`}
                 placeholderTextColor={c.textMuted}
                 multiline
                 maxLength={8000}
@@ -687,7 +860,7 @@ export default function ChatScreen() {
 
           {!isKeyboardVisible && (
             <Text style={[styles.disclaimer, { color: c.textMuted }]}>
-              Neurova can make mistakes. Verify important information.
+              Aven can make mistakes. Verify important information.
             </Text>
           )}
         </View>
@@ -734,39 +907,31 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   orbContainer: {
-    width: 112,
-    height: 112,
+    width: 118,
+    height: 118,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 18,
+    marginBottom: 12,
   },
-  orbHalo: {
-    position: 'absolute',
-    width: 112,
-    height: 112,
-    borderRadius: 56,
+  agentStatusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 4.5,
+    borderRadius: 999,
+    borderWidth: 1,
+    marginBottom: 12,
   },
-  orbRing: {
-    width: 78,
-    height: 78,
-    borderRadius: 24,
-    padding: 2,
+  agentStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
-  orbImage: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 22,
-  },
-  orbSpark: {
-    position: 'absolute',
-    top: 8,
-    right: 6,
-  },
-  greetingEyebrow: {
-    fontSize: 15,
-    fontWeight: '700',
-    letterSpacing: 0.3,
-    marginBottom: 4,
+  agentStatusText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.9,
   },
   emptyTitle: {
     fontSize: 28,
@@ -854,16 +1019,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  aiSparkWrap: {
-    width: 26,
-    height: 26,
-    borderRadius: 9,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   aiLabel: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: -0.1,
   },
@@ -876,14 +1033,52 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '600',
   },
+  liveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  liveDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  liveBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  durationText: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginLeft: 'auto',
+    fontVariant: ['tabular-nums'],
+  },
   aiBody: {
-    paddingLeft: 34,
+    paddingLeft: 38,
+  },
+  aiContentWrap: {
+    gap: 6,
+  },
+  streamPulseWrap: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    marginTop: 2,
+    overflow: 'hidden',
+  },
+  streamPulseDot: {
+    flex: 1,
+    borderRadius: 5,
   },
   aiActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingLeft: 34,
+    paddingLeft: 38,
     marginTop: 2,
   },
   aiActionPill: {

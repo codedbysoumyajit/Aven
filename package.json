@@ -1,5 +1,5 @@
 {
-  "name": "neurova-ai",
+  "name": "aven",
   "main": "expo-router/entry",
   "version": "1.0.0",
   "scripts": {
@@ -19,11 +19,14 @@
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
     "expo-dev-client": "~58.0.23",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.18",
     "expo-font": "~58.0.12",
     "expo-haptics": "~58.0.8",
     "expo-linear-gradient": "~58.0.4",
     "expo-linking": "~58.0.18",
     "expo-router": "~58.1.2",
+    "expo-sharing": "~58.0.25",
     "expo-splash-screen": "~58.0.16",
     "expo-sqlite": "~58.0.20",
     "expo-status-bar": "~58.0.6",
