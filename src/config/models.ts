@@ -155,32 +155,6 @@ export const AI_MODELS: readonly AIModel[] = [
     contextWindow: '128K',
     accentType: 'nvidia',
   },
-  {
-    id: 'minimaxai/minimax-m3.1-flash',
-    name: 'MiniMax M3.1 Flash',
-    shortName: 'MiniMax M3.1',
-    provider: 'nvidia',
-    providerLabel: 'NVIDIA',
-    badge: 'Free',
-    tagline: 'Agentic MoE · Sparse attn',
-    description:
-      'Fast MiniMax model tailored for agentic workflows, coding, and efficient long-context inference.',
-    contextWindow: '128K',
-    accentType: 'nvidia',
-  },
-  {
-    id: 'moonshotai/kimi-k3.1-pro',
-    name: 'Kimi K3.1 Pro',
-    shortName: 'Kimi K3.1',
-    provider: 'nvidia',
-    providerLabel: 'NVIDIA',
-    badge: 'Free · Pro',
-    tagline: 'Reasoning · 1M context',
-    description:
-      'Moonshot AI frontier reasoning model built for long-horizon coding, research, and synthesis.',
-    contextWindow: '1M',
-    accentType: 'nvidia',
-  },
 ] as const;
 
 export const DEFAULT_MODEL_ID = AI_MODELS[0].id;

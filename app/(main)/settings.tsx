@@ -4,6 +4,7 @@ import {
   Linking,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -41,6 +42,7 @@ import {
   PROVIDER_META,
   PROVIDERS,
 } from '@/src/config/models';
+import { AVEN_TONES } from '@/src/config/persona';
 import { ChatBackupService } from '@/src/services/ChatBackupService';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore } from '@/src/store/useChatStore';
@@ -80,6 +82,12 @@ export default function SettingsScreen() {
     tokenHarborApiKey,
     nvidiaApiKey,
     setProviderApiKey,
+    avenPersonaEnabled,
+    setAvenPersonaEnabled,
+    avenTone,
+    setAvenTone,
+    customInstructions,
+    setCustomInstructions,
   } = useSettingsStore();
   const user = useAuthStore((s) => s.user);
   const updateName = useAuthStore((s) => s.updateName);
@@ -307,6 +315,105 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             );
           })}
+        </View>
+
+        {/* Aven Persona */}
+        <View style={styles.sectionHeader}>
+          <Sparkles size={15} color={c.accent} />
+          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>
+            Aven Persona
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.personaCard,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          <View style={styles.personaToggleRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.personaTitle, { color: c.text }]}>
+                Friendly Companion Mode
+              </Text>
+              <Text style={[styles.personaSub, { color: c.textSecondary }]}>
+                Every model introduces itself as Aven and replies in your chosen style.
+              </Text>
+            </View>
+            <Switch
+              value={avenPersonaEnabled}
+              onValueChange={(next) => {
+                Haptics.selectionAsync().catch(() => {});
+                setAvenPersonaEnabled(next);
+              }}
+              trackColor={{ false: c.surfaceLight, true: c.primary }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          {avenPersonaEnabled && (
+            <>
+              <View style={styles.toneGrid}>
+                {AVEN_TONES.map((tone) => {
+                  const active = avenTone === tone.id;
+                  return (
+                    <TouchableOpacity
+                      key={tone.id}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        setAvenTone(tone.id);
+                      }}
+                      activeOpacity={0.78}
+                      style={[
+                        styles.toneChip,
+                        {
+                          backgroundColor: active ? c.primaryGlow : c.surfaceLight,
+                          borderColor: active ? c.primary + '66' : c.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.toneLabel,
+                          { color: active ? c.text : c.textSecondary },
+                        ]}
+                      >
+                        {tone.label}
+                      </Text>
+                      <Text
+                        style={[styles.toneDesc, { color: c.textMuted }]}
+                        numberOfLines={1}
+                      >
+                        {tone.description}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </>
+          )}
+
+          <View style={styles.customInstrWrap}>
+            <Text style={[styles.customInstrLabel, { color: c.textSecondary }]}>
+              Custom instructions (optional)
+            </Text>
+            <TextInput
+              style={[
+                styles.customInstrInput,
+                {
+                  backgroundColor: c.inputBg,
+                  color: c.text,
+                  borderColor: c.borderStrong,
+                },
+              ]}
+              placeholder="e.g., Prefer TypeScript examples, explain simply…"
+              placeholderTextColor={c.textMuted}
+              value={customInstructions}
+              onChangeText={setCustomInstructions}
+              multiline
+              maxLength={600}
+              textAlignVertical="top"
+            />
+          </View>
         </View>
 
         {/* Models by Provider */}
@@ -727,6 +834,65 @@ const styles = StyleSheet.create({
     borderRadius: 13,
   },
   segmentLabel: { fontSize: 14, fontWeight: '600' },
+
+  personaCard: {
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 16,
+    gap: 14,
+  },
+  personaToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  personaTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  personaSub: {
+    fontSize: 12.5,
+    lineHeight: 17.5,
+    marginTop: 2,
+  },
+  toneGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  toneChip: {
+    width: '48.5%',
+    flexGrow: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 2,
+  },
+  toneLabel: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  toneDesc: {
+    fontSize: 11,
+  },
+  customInstrWrap: {
+    gap: 6,
+  },
+  customInstrLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 2,
+  },
+  customInstrInput: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    minHeight: 72,
+    fontSize: 13.5,
+    lineHeight: 19,
+  },
 
   groupsStack: { gap: 18 },
   providerGroup: { gap: 8 },

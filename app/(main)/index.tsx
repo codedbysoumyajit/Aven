@@ -50,6 +50,7 @@ import { getApiKeyForProvider, useSettingsStore } from '@/src/store/useSettingsS
 import { useTheme } from '@/src/theme/useTheme';
 import { AIService, AIMessage } from '@/src/services/AIService';
 import { getModelById, getModelDisplayName, PROVIDER_META } from '@/src/config/models';
+import { buildAvenSystemPrompt } from '@/src/config/persona';
 import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
 import { MarkdownRenderer } from '@/src/components/MarkdownRenderer';
 import { AvenAvatar } from '@/src/components/AvenAvatar';
@@ -338,7 +339,15 @@ export default function ChatScreen() {
     deleteMessage,
     renameSession,
   } = useChatStore();
-  const { model, geminiApiKey, tokenHarborApiKey, nvidiaApiKey } = useSettingsStore();
+  const {
+    model,
+    geminiApiKey,
+    tokenHarborApiKey,
+    nvidiaApiKey,
+    avenPersonaEnabled,
+    avenTone,
+    customInstructions,
+  } = useSettingsStore();
   const c = useTheme();
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
@@ -502,12 +511,20 @@ export default function ChatScreen() {
           .slice(-24)
           .map((m) => ({ role: m.role, content: m.content }));
 
+        const systemPrompt = buildAvenSystemPrompt({
+          enabled: avenPersonaEnabled,
+          tone: avenTone,
+          userName: user?.name,
+          customInstructions,
+        });
+
         const finalText = await AIService.streamMessage({
           messages: history,
           model,
           geminiApiKey,
           tokenHarborApiKey,
           nvidiaApiKey,
+          systemPrompt,
           signal: abortControllerRef.current.signal,
           onStatus: (status) => {
             if (status === 'thinking') {
@@ -585,6 +602,10 @@ export default function ChatScreen() {
       geminiApiKey,
       tokenHarborApiKey,
       nvidiaApiKey,
+      avenPersonaEnabled,
+      avenTone,
+      customInstructions,
+      user?.name,
       model,
       addMessage,
       updateMessage,

@@ -20,6 +20,7 @@ export interface ApiKeysInput {
 export interface SendMessageOptions extends ApiKeysInput {
   messages: AIMessage[];
   model: string;
+  systemPrompt?: string;
   signal?: AbortSignal;
 }
 
@@ -85,11 +86,27 @@ function buildGeminiContents(messages: AIMessage[]) {
   }));
 }
 
-function buildOpenAIMessages(messages: AIMessage[]) {
-  return messages.map((m) => ({
+function buildOpenAIMessages(messages: AIMessage[], systemPrompt?: string) {
+  const mapped = messages.map((m) => ({
     role: m.role === 'model' ? 'assistant' : m.role,
     content: m.content ?? m.parts?.map((p) => p.text).join('') ?? '',
   }));
+  if (systemPrompt?.trim()) {
+    return [{ role: 'system', content: systemPrompt.trim() }, ...mapped];
+  }
+  return mapped;
+}
+
+function buildGeminiBody(messages: AIMessage[], systemPrompt?: string) {
+  const body: Record<string, unknown> = {
+    contents: buildGeminiContents(messages),
+  };
+  if (systemPrompt?.trim()) {
+    body.systemInstruction = {
+      parts: [{ text: systemPrompt.trim() }],
+    };
+  }
+  return body;
 }
 
 export class AIService {
@@ -99,6 +116,7 @@ export class AIService {
     geminiApiKey,
     tokenHarborApiKey,
     nvidiaApiKey,
+    systemPrompt,
     signal,
   }: SendMessageOptions): Promise<string> {
     const modelConfig = getModelById(model);
@@ -108,7 +126,13 @@ export class AIService {
 
     switch (modelConfig.provider) {
       case 'gemini':
-        return this.sendGeminiMessage(messages, modelConfig.id, geminiApiKey, signal);
+        return this.sendGeminiMessage(
+          messages,
+          modelConfig.id,
+          geminiApiKey,
+          systemPrompt,
+          signal
+        );
       case 'tokenharbor':
         return this.sendOpenAICompatible(
           TOKENHARBOR_API_URL,
@@ -116,6 +140,7 @@ export class AIService {
           messages,
           modelConfig.id,
           tokenHarborApiKey,
+          systemPrompt,
           signal
         );
       case 'nvidia':
@@ -125,6 +150,7 @@ export class AIService {
           messages,
           modelConfig.id,
           nvidiaApiKey,
+          systemPrompt,
           signal
         );
     }
@@ -136,6 +162,7 @@ export class AIService {
     geminiApiKey,
     tokenHarborApiKey,
     nvidiaApiKey,
+    systemPrompt,
     signal,
     onChunk,
     onStatus,
@@ -153,6 +180,7 @@ export class AIService {
           geminiApiKey,
           onChunk,
           onStatus,
+          systemPrompt,
           signal
         );
       case 'tokenharbor':
@@ -164,6 +192,7 @@ export class AIService {
           tokenHarborApiKey,
           onChunk,
           onStatus,
+          systemPrompt,
           signal
         );
       case 'nvidia':
@@ -175,6 +204,7 @@ export class AIService {
           nvidiaApiKey,
           onChunk,
           onStatus,
+          systemPrompt,
           signal
         );
     }
@@ -186,6 +216,7 @@ export class AIService {
     messages: AIMessage[],
     model: string,
     apiKey: string,
+    systemPrompt?: string,
     signal?: AbortSignal
   ): Promise<string> {
     const trimmedKey = apiKey.trim();
@@ -197,7 +228,7 @@ export class AIService {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: buildGeminiContents(messages) }),
+      body: JSON.stringify(buildGeminiBody(messages, systemPrompt)),
       signal,
     });
 
@@ -230,6 +261,7 @@ export class AIService {
     apiKey: string,
     onChunk: (accumulatedText: string, delta: string) => void,
     onStatus?: (status: 'thinking' | 'streaming') => void,
+    systemPrompt?: string,
     signal?: AbortSignal
   ): Promise<string> {
     const trimmedKey = apiKey.trim();
@@ -244,7 +276,7 @@ export class AIService {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
-      body: JSON.stringify({ contents: buildGeminiContents(messages) }),
+      body: JSON.stringify(buildGeminiBody(messages, systemPrompt)),
       signal,
     });
 
@@ -255,7 +287,7 @@ export class AIService {
 
     const reader = response.body?.getReader();
     if (!reader) {
-      const text = await this.sendGeminiMessage(messages, model, apiKey, signal);
+      const text = await this.sendGeminiMessage(messages, model, apiKey, systemPrompt, signal);
       if (text) {
         onStatus?.('streaming');
         onChunk(text, text);
@@ -349,6 +381,7 @@ export class AIService {
     messages: AIMessage[],
     model: string,
     apiKey: string,
+    systemPrompt?: string,
     signal?: AbortSignal
   ): Promise<string> {
     const trimmedKey = apiKey.trim();
@@ -364,7 +397,7 @@ export class AIService {
       },
       body: JSON.stringify({
         model,
-        messages: buildOpenAIMessages(messages),
+        messages: buildOpenAIMessages(messages, systemPrompt),
         stream: false,
       }),
       signal,
@@ -387,6 +420,7 @@ export class AIService {
     apiKey: string,
     onChunk: (accumulatedText: string, delta: string) => void,
     onStatus?: (status: 'thinking' | 'streaming') => void,
+    systemPrompt?: string,
     signal?: AbortSignal
   ): Promise<string> {
     const trimmedKey = apiKey.trim();
@@ -403,7 +437,7 @@ export class AIService {
       },
       body: JSON.stringify({
         model,
-        messages: buildOpenAIMessages(messages),
+        messages: buildOpenAIMessages(messages, systemPrompt),
         stream: true,
       }),
       signal,
@@ -422,6 +456,7 @@ export class AIService {
         messages,
         model,
         apiKey,
+        systemPrompt,
         signal
       );
       if (text) {

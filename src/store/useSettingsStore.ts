@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { DEFAULT_MODEL_ID, isValidModelId, ModelProvider } from '@/src/config/models';
+import { AvenTone } from '@/src/config/persona';
 import { sqliteStorage } from './sqliteStorage';
 
 export type ThemeMode = 'light' | 'dark';
@@ -14,6 +15,9 @@ export interface ProviderApiKeys {
 interface SettingsState extends ProviderApiKeys {
   theme: ThemeMode;
   model: string;
+  avenPersonaEnabled: boolean;
+  avenTone: AvenTone;
+  customInstructions: string;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setModel: (model: string) => void;
@@ -21,6 +25,9 @@ interface SettingsState extends ProviderApiKeys {
   setTokenHarborApiKey: (key: string) => void;
   setNvidiaApiKey: (key: string) => void;
   setProviderApiKey: (provider: ModelProvider, key: string) => void;
+  setAvenPersonaEnabled: (enabled: boolean) => void;
+  setAvenTone: (tone: AvenTone) => void;
+  setCustomInstructions: (text: string) => void;
 }
 
 const DEFAULT_STATE = {
@@ -29,7 +36,12 @@ const DEFAULT_STATE = {
   geminiApiKey: '',
   tokenHarborApiKey: '',
   nvidiaApiKey: '',
+  avenPersonaEnabled: true,
+  avenTone: 'companion' as AvenTone,
+  customInstructions: '',
 };
+
+const VALID_TONES: AvenTone[] = ['companion', 'playful', 'focused', 'concise'];
 
 export function getApiKeyForProvider(
   keys: ProviderApiKeys,
@@ -62,6 +74,9 @@ export const useSettingsStore = create<SettingsState>()(
         else if (provider === 'tokenharbor') set({ tokenHarborApiKey: key });
         else if (provider === 'nvidia') set({ nvidiaApiKey: key });
       },
+      setAvenPersonaEnabled: (enabled) => set({ avenPersonaEnabled: enabled }),
+      setAvenTone: (tone) => set({ avenTone: tone }),
+      setCustomInstructions: (text) => set({ customInstructions: text }),
     }),
     {
       name: 'settings-storage',
@@ -74,6 +89,10 @@ export const useSettingsStore = create<SettingsState>()(
         const nextModel = isValidModelId(saved.model)
           ? saved.model
           : DEFAULT_MODEL_ID;
+        const nextTone =
+          saved.avenTone && VALID_TONES.includes(saved.avenTone)
+            ? saved.avenTone
+            : DEFAULT_STATE.avenTone;
         return {
           ...currentState,
           theme:
@@ -89,6 +108,15 @@ export const useSettingsStore = create<SettingsState>()(
               : '',
           nvidiaApiKey:
             typeof saved.nvidiaApiKey === 'string' ? saved.nvidiaApiKey : '',
+          avenPersonaEnabled:
+            typeof saved.avenPersonaEnabled === 'boolean'
+              ? saved.avenPersonaEnabled
+              : DEFAULT_STATE.avenPersonaEnabled,
+          avenTone: nextTone,
+          customInstructions:
+            typeof saved.customInstructions === 'string'
+              ? saved.customInstructions
+              : '',
         };
       },
     }
