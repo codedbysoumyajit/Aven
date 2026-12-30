@@ -46,10 +46,10 @@ import {
 } from 'lucide-react-native';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore, Message } from '@/src/store/useChatStore';
-import { useSettingsStore } from '@/src/store/useSettingsStore';
+import { getApiKeyForProvider, useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { AIService, AIMessage } from '@/src/services/AIService';
-import { getModelById, getModelDisplayName } from '@/src/config/models';
+import { getModelById, getModelDisplayName, PROVIDER_META } from '@/src/config/models';
 import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
 import { MarkdownRenderer } from '@/src/components/MarkdownRenderer';
 import { AvenAvatar } from '@/src/components/AvenAvatar';
@@ -338,7 +338,7 @@ export default function ChatScreen() {
     deleteMessage,
     renameSession,
   } = useChatStore();
-  const { model, geminiApiKey } = useSettingsStore();
+  const { model, geminiApiKey, tokenHarborApiKey, nvidiaApiKey } = useSettingsStore();
   const c = useTheme();
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
@@ -349,6 +349,11 @@ export default function ChatScreen() {
     [currentSession?.messages]
   );
   const activeModel = getModelById(model);
+  const activeProviderMeta = activeModel ? PROVIDER_META[activeModel.provider] : PROVIDER_META.gemini;
+  const activeApiKey = activeModel
+    ? getApiKeyForProvider({ geminiApiKey, tokenHarborApiKey, nvidiaApiKey }, activeModel.provider)
+    : geminiApiKey;
+  const hasActiveKey = activeApiKey.trim().length > 0;
   const firstName = user?.name?.trim().split(/\s+/)[0] || 'there';
 
   const scrollToEnd = useCallback((animated = true) => {
@@ -436,10 +441,10 @@ export default function ChatScreen() {
 
   const sendToAI = useCallback(
     async (sessionId: string, promptText: string, replaceAiId?: string) => {
-      if (!geminiApiKey.trim()) {
+      if (!activeApiKey.trim()) {
         Alert.alert(
-          'Gemini API Key Needed',
-          'Add your Gemini API key in Settings to start chatting with Gemini Helium or Gemini 4 Hydrogen.',
+          `${activeProviderMeta.label} API Key Needed`,
+          `Add your ${activeProviderMeta.keyLabel} in Settings to chat with ${activeModel?.name ?? model}.`,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Open Settings', onPress: () => router.push('/(main)/settings') },
@@ -501,6 +506,8 @@ export default function ChatScreen() {
           messages: history,
           model,
           geminiApiKey,
+          tokenHarborApiKey,
+          nvidiaApiKey,
           signal: abortControllerRef.current.signal,
           onStatus: (status) => {
             if (status === 'thinking') {
@@ -571,7 +578,13 @@ export default function ChatScreen() {
       }
     },
     [
+      activeApiKey,
+      activeProviderMeta.keyLabel,
+      activeProviderMeta.label,
+      activeModel?.name,
       geminiApiKey,
+      tokenHarborApiKey,
+      nvidiaApiKey,
       model,
       addMessage,
       updateMessage,
@@ -595,10 +608,10 @@ export default function ChatScreen() {
       const text = (overrideText ?? input).trim();
       if (!text) return;
 
-      if (!geminiApiKey.trim()) {
+      if (!activeApiKey.trim()) {
         Alert.alert(
-          'Gemini API Key Needed',
-          'Add your Gemini API key in Settings to start chatting.',
+          `${activeProviderMeta.label} API Key Needed`,
+          `Add your ${activeProviderMeta.keyLabel} in Settings to start chatting.`,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Open Settings', onPress: () => router.push('/(main)/settings') },
@@ -622,7 +635,19 @@ export default function ChatScreen() {
       scrollToEnd();
       await sendToAI(sessionId, text);
     },
-    [loading, input, geminiApiKey, activeSessionId, createSession, addMessage, router, scrollToEnd, sendToAI]
+    [
+      loading,
+      input,
+      activeApiKey,
+      activeProviderMeta.keyLabel,
+      activeProviderMeta.label,
+      activeSessionId,
+      createSession,
+      addMessage,
+      router,
+      scrollToEnd,
+      sendToAI,
+    ]
   );
 
   const handleDeleteMessage = useCallback(
@@ -691,7 +716,7 @@ export default function ChatScreen() {
           >
             <Animated.View entering={FadeIn.duration(500)} style={styles.heroWrap}>
               {/* API key banner */}
-              {!geminiApiKey.trim() && (
+              {!hasActiveKey && (
                 <TouchableOpacity
                   onPress={() => router.push('/(main)/settings')}
                   activeOpacity={0.8}
@@ -702,7 +727,7 @@ export default function ChatScreen() {
                 >
                   <KeyRound size={15} color={c.primary} />
                   <Text style={[styles.keyBannerText, { color: c.text }]}>
-                    Add your Gemini API key in{' '}
+                    Add your {activeProviderMeta.shortLabel} API key in{' '}
                     <Text style={{ color: c.primary, fontWeight: '700' }}>Settings</Text>
                   </Text>
                 </TouchableOpacity>

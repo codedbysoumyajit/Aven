@@ -353,6 +353,11 @@ export default function MainLayout() {
           headerTransparent: true,
           headerStyle: {
             backgroundColor: 'transparent',
+            elevation: 0,
+            shadowOpacity: 0,
+          },
+          headerBackgroundContainerStyle: {
+            backgroundColor: 'transparent',
           },
           headerShadowVisible: false,
           headerTintColor: c.text,
@@ -366,8 +371,8 @@ export default function MainLayout() {
                 styles.headerIconBtn,
                 {
                   marginLeft: 14,
-                  backgroundColor: c.surfaceGlass,
-                  borderColor: c.border,
+                  backgroundColor: c.headerGlass,
+                  borderColor: c.headerBorder,
                 },
               ]}
               activeOpacity={0.75}
@@ -390,8 +395,8 @@ export default function MainLayout() {
                 style={[
                   styles.modelPill,
                   {
-                    backgroundColor: c.surfaceGlass,
-                    borderColor: c.border,
+                    backgroundColor: c.headerGlass,
+                    borderColor: c.headerBorder,
                   },
                 ]}
                 activeOpacity={0.78}
@@ -418,8 +423,8 @@ export default function MainLayout() {
                   styles.headerIconBtn,
                   {
                     marginRight: 14,
-                    backgroundColor: c.surfaceGlass,
-                    borderColor: c.border,
+                    backgroundColor: c.headerGlass,
+                    borderColor: c.headerBorder,
                   },
                 ]}
                 activeOpacity={0.75}
@@ -438,8 +443,8 @@ export default function MainLayout() {
                 style={[
                   styles.titlePill,
                   {
-                    backgroundColor: c.surfaceGlass,
-                    borderColor: c.border,
+                    backgroundColor: c.headerGlass,
+                    borderColor: c.headerBorder,
                   },
                 ]}
               >

@@ -9,19 +9,23 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+export type SparkVariant = 'default' | 'helium' | 'hydrogen' | 'tokenharbor' | 'nvidia';
+
 interface GeminiSparkProps {
   size?: number;
   animated?: boolean;
   spinning?: boolean;
-  variant?: 'default' | 'helium' | 'hydrogen';
+  variant?: SparkVariant;
   idSuffix?: string;
 }
 
-const PALETTES = {
-  default: ['#38BDF8', '#4F8EF7', '#A855F7'],
-  helium: ['#2DD4F7', '#4F8EF7', '#A855F7'],
+const PALETTES: Record<SparkVariant, readonly [string, string, string]> = {
+  default: ['#00D4FF', '#5B7CFA', '#B84DFF'],
+  helium: ['#00D4FF', '#5B7CFA', '#B84DFF'],
   hydrogen: ['#34D399', '#38BDF8', '#6366F1'],
-} as const;
+  tokenharbor: ['#38BDF8', '#5B7CFA', '#818CF8'],
+  nvidia: ['#76B900', '#22D3EE', '#0EA5E9'],
+};
 
 export function GeminiSpark({
   size = 24,

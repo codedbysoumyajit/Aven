@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Modal,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -9,9 +10,10 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
-import { Check, Sparkles, X, Zap } from 'lucide-react-native';
-import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
-import { AI_MODELS, AIModel } from '@/src/config/models';
+import { Check, Cpu, Eye, Sparkles, X, Zap } from 'lucide-react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
+import { AIModel, getModelsByProvider, PROVIDER_META } from '@/src/config/models';
+import { getApiKeyForProvider, useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { GeminiSpark } from './GeminiSpark';
 
@@ -22,6 +24,20 @@ interface ModelPickerModalProps {
   onClose: () => void;
 }
 
+function getModelGradient(item: AIModel): [string, string] {
+  if (item.accentType === 'helium') return ['#00D4FF', '#B84DFF'];
+  if (item.accentType === 'hydrogen') return ['#34D399', '#5B7CFA'];
+  if (item.accentType === 'tokenharbor') return ['#38BDF8', '#5B7CFA'];
+  return ['#76B900', '#00D4FF'];
+}
+
+function ModelIcon({ item }: { item: AIModel }) {
+  if (item.accentType === 'helium') return <Sparkles size={16} color="#FFFFFF" />;
+  if (item.id.includes('vl')) return <Eye size={16} color="#FFFFFF" />;
+  if (item.accentType === 'nvidia') return <Cpu size={16} color="#FFFFFF" />;
+  return <Zap size={16} color="#FFFFFF" />;
+}
+
 export function ModelPickerModal({
   visible,
   selectedModel,
@@ -29,6 +45,12 @@ export function ModelPickerModal({
   onClose,
 }: ModelPickerModalProps) {
   const c = useTheme();
+  const geminiApiKey = useSettingsStore((s) => s.geminiApiKey);
+  const tokenHarborApiKey = useSettingsStore((s) => s.tokenHarborApiKey);
+  const nvidiaApiKey = useSettingsStore((s) => s.nvidiaApiKey);
+
+  const groups = useMemo(() => getModelsByProvider(), []);
+  const keys = { geminiApiKey, tokenHarborApiKey, nvidiaApiKey };
 
   const handleSelect = (model: AIModel) => {
     Haptics.selectionAsync().catch(() => {});
@@ -57,14 +79,12 @@ export function ModelPickerModal({
                 },
               ]}
             >
-              {/* Handle */}
               <View style={[styles.handle, { backgroundColor: c.borderStrong }]} />
 
-              {/* Header */}
               <View style={styles.header}>
                 <View style={styles.headerLeft}>
-                  <GeminiSpark size={20} idSuffix="picker" />
-                  <Text style={[styles.title, { color: c.text }]}>Choose model</Text>
+                  <GeminiSpark size={19} idSuffix="picker" />
+                  <Text style={[styles.title, { color: c.text }]}>Switch model</Text>
                 </View>
                 <TouchableOpacity
                   onPress={onClose}
@@ -75,74 +95,144 @@ export function ModelPickerModal({
                 </TouchableOpacity>
               </View>
 
-              <Text style={[styles.subtitle, { color: c.textSecondary }]}>
-                Powered by Google Gemini API
-              </Text>
-
-              {/* Models */}
-              <View style={styles.list}>
-                {AI_MODELS.map((item) => {
-                  const isActive = item.id === selectedModel;
-                  const isHelium = item.accentType === 'helium';
-                  const gradColors: [string, string] = isHelium
-                    ? ['#2DD4F7', '#9B6BFF']
-                    : ['#34D399', '#4F8EF7'];
-
+              <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={styles.scrollContent}
+                showsVerticalScrollIndicator={false}
+              >
+                {groups.map(({ provider, models }) => {
+                  const hasKey = getApiKeyForProvider(keys, provider.id).trim().length > 0;
                   return (
-                    <TouchableOpacity
-                      key={item.id}
-                      onPress={() => handleSelect(item)}
-                      activeOpacity={0.82}
-                    >
-                      {isActive ? (
-                        <LinearGradient
-                          colors={gradColors}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 1 }}
-                          style={styles.activeBorder}
-                        >
-                          <View style={[styles.modelCard, { backgroundColor: c.surface }]}>
-                            <ModelCardContent
-                              item={item}
-                              isActive
-                              isHelium={isHelium}
-                              c={c}
-                            />
-                          </View>
-                        </LinearGradient>
-                      ) : (
-                        <View
-                          style={[
-                            styles.modelCard,
-                            styles.inactiveCard,
-                            {
-                              backgroundColor: c.surface,
-                              borderColor: c.border,
-                            },
-                          ]}
-                        >
-                          <ModelCardContent
-                            item={item}
-                            isActive={false}
-                            isHelium={isHelium}
-                            c={c}
+                    <View key={provider.id} style={styles.group}>
+                      <View style={styles.groupHeader}>
+                        <Text style={[styles.groupTitle, { color: c.textSecondary }]}>
+                          {provider.label}
+                        </Text>
+                        <View style={styles.keyStatusPill}>
+                          <View
+                            style={[
+                              styles.statusDot,
+                              { backgroundColor: hasKey ? c.success : '#F59E0B' },
+                            ]}
                           />
+                          <Text style={[styles.keyStatusText, { color: c.textMuted }]}>
+                            {hasKey ? 'Key ready' : 'Needs key'}
+                          </Text>
                         </View>
-                      )}
-                    </TouchableOpacity>
+                      </View>
+
+                      <View style={styles.groupList}>
+                        {models.map((item) => {
+                          const isActive = item.id === selectedModel;
+                          const gradColors = getModelGradient(item);
+                          const inner = (
+                            <View style={styles.cardRow}>
+                              <LinearGradient
+                                colors={gradColors}
+                                start={{ x: 0, y: 0 }}
+                                end={{ x: 1, y: 1 }}
+                                style={styles.iconBadge}
+                              >
+                                <ModelIcon item={item} />
+                              </LinearGradient>
+
+                              <View style={styles.modelMetaWrap}>
+                                <View style={styles.nameRow}>
+                                  <Text
+                                    style={[styles.modelName, { color: c.text }]}
+                                    numberOfLines={1}
+                                  >
+                                    {item.name}
+                                  </Text>
+                                  <View
+                                    style={[
+                                      styles.chip,
+                                      {
+                                        backgroundColor:
+                                          PROVIDER_META[item.provider].badgeColor + '22',
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.chipText,
+                                        { color: PROVIDER_META[item.provider].badgeColor },
+                                      ]}
+                                    >
+                                      {item.badge}
+                                    </Text>
+                                  </View>
+                                </View>
+                                <Text
+                                  style={[styles.modelTagline, { color: c.textSecondary }]}
+                                  numberOfLines={1}
+                                >
+                                  {item.tagline}
+                                </Text>
+                              </View>
+
+                              <View
+                                style={[
+                                  styles.checkCircle,
+                                  isActive
+                                    ? {
+                                        backgroundColor: c.primary,
+                                        borderColor: c.primary,
+                                      }
+                                    : { borderColor: c.borderStrong },
+                                ]}
+                              >
+                                {isActive && (
+                                  <Check size={13} color="#FFFFFF" strokeWidth={3} />
+                                )}
+                              </View>
+                            </View>
+                          );
+
+                          return (
+                            <TouchableOpacity
+                              key={item.id}
+                              onPress={() => handleSelect(item)}
+                              activeOpacity={0.82}
+                            >
+                              {isActive ? (
+                                <LinearGradient
+                                  colors={gradColors}
+                                  start={{ x: 0, y: 0 }}
+                                  end={{ x: 1, y: 1 }}
+                                  style={styles.activeBorder}
+                                >
+                                  <View
+                                    style={[
+                                      styles.modelCard,
+                                      { backgroundColor: c.surface },
+                                    ]}
+                                  >
+                                    {inner}
+                                  </View>
+                                </LinearGradient>
+                              ) : (
+                                <View
+                                  style={[
+                                    styles.modelCard,
+                                    styles.inactiveCard,
+                                    {
+                                      backgroundColor: c.surface,
+                                      borderColor: c.border,
+                                    },
+                                  ]}
+                                >
+                                  {inner}
+                                </View>
+                              )}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
                   );
                 })}
-              </View>
-
-              <Animated.View
-                entering={FadeIn.delay(120).duration(250)}
-                style={[styles.footerNote, { backgroundColor: c.surfaceLight }]}
-              >
-                <Sparkles size={13} color={c.accent} />
-                <Text style={[styles.footerText, { color: c.textSecondary }]}>
-                  More providers will be added here soon.
-                </Text>
-              </Animated.View>
+              </ScrollView>
             </Animated.View>
           </TouchableWithoutFeedback>
         </View>
@@ -151,91 +241,20 @@ export function ModelPickerModal({
   );
 }
 
-function ModelCardContent({
-  item,
-  isActive,
-  isHelium,
-  c,
-}: {
-  item: AIModel;
-  isActive: boolean;
-  isHelium: boolean;
-  c: ReturnType<typeof useTheme>;
-}) {
-  const iconColors: [string, string] = isHelium
-    ? ['#2DD4F7', '#9B6BFF']
-    : ['#34D399', '#4F8EF7'];
-
-  return (
-    <View style={styles.cardRow}>
-      <LinearGradient
-        colors={iconColors}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.iconBadge}
-      >
-        {isHelium ? (
-          <Sparkles size={18} color="#FFFFFF" />
-        ) : (
-          <Zap size={18} color="#FFFFFF" />
-        )}
-      </LinearGradient>
-
-      <View style={styles.modelMetaWrap}>
-        <View style={styles.nameRow}>
-          <Text style={[styles.modelName, { color: c.text }]}>{item.name}</Text>
-          <View
-            style={[
-              styles.chip,
-              {
-                backgroundColor: isHelium ? c.violetGlow : c.accentGlow,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.chipText,
-                { color: isHelium ? c.violet : c.accent },
-              ]}
-            >
-              {item.badge}
-            </Text>
-          </View>
-        </View>
-        <Text style={[styles.modelTagline, { color: c.textSecondary }]}>
-          {item.tagline}
-        </Text>
-        <Text style={[styles.modelDesc, { color: c.textMuted }]} numberOfLines={2}>
-          {item.description}
-        </Text>
-      </View>
-
-      <View
-        style={[
-          styles.checkCircle,
-          isActive
-            ? { backgroundColor: c.primary, borderColor: c.primary }
-            : { borderColor: c.borderStrong, backgroundColor: 'transparent' },
-        ]}
-      >
-        {isActive && <Check size={14} color="#FFFFFF" strokeWidth={3} />}
-      </View>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     justifyContent: 'flex-end',
-    padding: 16,
-    paddingBottom: 28,
+    padding: 14,
+    paddingBottom: 22,
   },
   sheet: {
     borderRadius: 28,
     borderWidth: 1,
-    padding: 20,
+    paddingHorizontal: 18,
     paddingTop: 12,
+    paddingBottom: 14,
+    maxHeight: '82%',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 12 },
     shadowOpacity: 0.35,
@@ -247,20 +266,21 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
     alignSelf: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 12,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 9,
   },
   title: {
-    fontSize: 19,
+    fontSize: 18.5,
     fontWeight: '700',
     letterSpacing: -0.2,
   },
@@ -271,91 +291,105 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  subtitle: {
-    fontSize: 13,
-    marginTop: 4,
-    marginBottom: 18,
-    marginLeft: 30,
+  scroll: {
+    flexGrow: 0,
   },
-  list: {
-    gap: 12,
+  scrollContent: {
+    gap: 16,
+    paddingBottom: 8,
+  },
+  group: {
+    gap: 8,
+  },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  groupTitle: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+  },
+  keyStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  keyStatusText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  groupList: {
+    gap: 8,
   },
   activeBorder: {
-    borderRadius: 20,
+    borderRadius: 18,
     padding: 1.5,
   },
   modelCard: {
-    borderRadius: 18.5,
-    padding: 15,
+    borderRadius: 16.5,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
   },
   inactiveCard: {
     borderWidth: 1,
-    borderRadius: 20,
+    borderRadius: 18,
   },
   cardRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 12,
   },
   iconBadge: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
+    width: 36,
+    height: 36,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modelMetaWrap: {
     flex: 1,
+    minWidth: 0,
   },
   nameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   modelName: {
-    fontSize: 15.5,
+    fontSize: 14.5,
     fontWeight: '700',
+    flexShrink: 1,
   },
   chip: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
   },
   chipText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.3,
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   modelTagline: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '500',
     marginTop: 2,
   },
-  modelDesc: {
-    fontSize: 12,
-    lineHeight: 16,
-    marginTop: 4,
-  },
   checkCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  footerNote: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: 16,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-  },
-  footerText: {
-    fontSize: 12,
-    fontWeight: '500',
   },
 });

@@ -34,11 +34,21 @@ import {
   X,
   Zap,
 } from 'lucide-react-native';
-import { AI_MODELS } from '@/src/config/models';
+import {
+  AIModel,
+  getModelsByProvider,
+  ModelProvider,
+  PROVIDER_META,
+  PROVIDERS,
+} from '@/src/config/models';
 import { ChatBackupService } from '@/src/services/ChatBackupService';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore } from '@/src/store/useChatStore';
-import { ThemeMode, useSettingsStore } from '@/src/store/useSettingsStore';
+import {
+  getApiKeyForProvider,
+  ThemeMode,
+  useSettingsStore,
+} from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
@@ -46,9 +56,31 @@ import { TopBarFade } from '@/src/components/TopBarFade';
 
 type BackupNotice = { type: 'success' | 'error'; text: string } | null;
 
+function getModelGradient(m: AIModel): [string, string] {
+  if (m.accentType === 'helium') return ['#00D4FF', '#B84DFF'];
+  if (m.accentType === 'hydrogen') return ['#34D399', '#5B7CFA'];
+  if (m.accentType === 'tokenharbor') return ['#38BDF8', '#5B7CFA'];
+  return ['#76B900', '#00D4FF'];
+}
+
+function ModelIcon({ m }: { m: AIModel }) {
+  if (m.accentType === 'helium') return <Sparkles size={16} color="#FFFFFF" />;
+  if (m.id.includes('vl')) return <Eye size={16} color="#FFFFFF" />;
+  if (m.accentType === 'nvidia') return <Cpu size={16} color="#FFFFFF" />;
+  return <Zap size={16} color="#FFFFFF" />;
+}
+
 export default function SettingsScreen() {
-  const { theme, setTheme, model, setModel, geminiApiKey, setGeminiApiKey } =
-    useSettingsStore();
+  const {
+    theme,
+    setTheme,
+    model,
+    setModel,
+    geminiApiKey,
+    tokenHarborApiKey,
+    nvidiaApiKey,
+    setProviderApiKey,
+  } = useSettingsStore();
   const user = useAuthStore((s) => s.user);
   const updateName = useAuthStore((s) => s.updateName);
   const sessions = useChatStore((s) => s.sessions);
@@ -56,13 +88,18 @@ export default function SettingsScreen() {
   const c = useTheme();
   const headerHeight = useHeaderHeight();
 
-  const [showKey, setShowKey] = useState(false);
+  const [revealedKeys, setRevealedKeys] = useState<Record<ModelProvider, boolean>>({
+    gemini: false,
+    tokenharbor: false,
+    nvidia: false,
+  });
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(user?.name ?? '');
   const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNotice>(null);
 
-  const hasKey = geminiApiKey.trim().length > 0;
+  const modelGroups = useMemo(() => getModelsByProvider(), []);
+  const keys = { geminiApiKey, tokenHarborApiKey, nvidiaApiKey };
   const totalMessages = useMemo(
     () => sessions.reduce((acc, s) => acc + s.messages.length, 0),
     [sessions]
@@ -78,12 +115,16 @@ export default function SettingsScreen() {
     setModel(modelId);
   };
 
-  const handlePasteKey = async () => {
+  const handlePasteKey = async (provider: ModelProvider) => {
     const text = await Clipboard.getStringAsync();
     if (text.trim()) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      setGeminiApiKey(text.trim());
+      setProviderApiKey(provider, text.trim());
     }
+  };
+
+  const toggleReveal = (provider: ModelProvider) => {
+    setRevealedKeys((prev) => ({ ...prev, [provider]: !prev[provider] }));
   };
 
   const handleStartEditName = () => {
@@ -268,193 +309,217 @@ export default function SettingsScreen() {
           })}
         </View>
 
-        {/* Model Selection */}
+        {/* Models by Provider */}
         <View style={styles.sectionHeader}>
           <Cpu size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>AI Model</Text>
+          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>AI Models</Text>
         </View>
-        <View style={styles.modelsStack}>
-          {AI_MODELS.map((m) => {
-            const isActive = model === m.id;
-            const isHelium = m.accentType === 'helium';
-            const gradColors: [string, string] = isHelium
-              ? ['#00D4FF', '#B84DFF']
-              : ['#34D399', '#5B7CFA'];
+        <View style={styles.groupsStack}>
+          {modelGroups.map(({ provider, models }) => (
+            <View key={provider.id} style={styles.providerGroup}>
+              <View style={styles.providerGroupHeader}>
+                <Text style={[styles.providerGroupTitle, { color: c.text }]}>
+                  {provider.label}
+                </Text>
+                <Text style={[styles.providerGroupSub, { color: c.textMuted }]}>
+                  {provider.subtitle}
+                </Text>
+              </View>
 
-            const inner = (
-              <View style={styles.modelRow}>
-                <LinearGradient
-                  colors={gradColors}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.modelIconBox}
-                >
-                  {isHelium ? (
-                    <Sparkles size={18} color="#FFFFFF" />
-                  ) : (
-                    <Zap size={18} color="#FFFFFF" />
-                  )}
-                </LinearGradient>
+              <View style={styles.modelsStack}>
+                {models.map((m) => {
+                  const isActive = model === m.id;
+                  const gradColors = getModelGradient(m);
+                  const badgeColor = PROVIDER_META[m.provider].badgeColor;
 
-                <View style={styles.modelMeta}>
-                  <View style={styles.modelNameRow}>
-                    <Text style={[styles.modelName, { color: c.text }]}>{m.name}</Text>
-                    <View
-                      style={[
-                        styles.badgePill,
-                        { backgroundColor: isHelium ? c.violetGlow : c.accentGlow },
-                      ]}
-                    >
-                      <Text
+                  const inner = (
+                    <View style={styles.modelRow}>
+                      <LinearGradient
+                        colors={gradColors}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.modelIconBox}
+                      >
+                        <ModelIcon m={m} />
+                      </LinearGradient>
+
+                      <View style={styles.modelMeta}>
+                        <View style={styles.modelNameRow}>
+                          <Text
+                            style={[styles.modelName, { color: c.text }]}
+                            numberOfLines={1}
+                          >
+                            {m.name}
+                          </Text>
+                          <View
+                            style={[
+                              styles.badgePill,
+                              { backgroundColor: badgeColor + '22' },
+                            ]}
+                          >
+                            <Text style={[styles.badgeText, { color: badgeColor }]}>
+                              {m.badge}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text
+                          style={[styles.modelTagline, { color: c.textSecondary }]}
+                          numberOfLines={1}
+                        >
+                          {m.tagline}
+                        </Text>
+                      </View>
+
+                      <View
                         style={[
-                          styles.badgeText,
-                          { color: isHelium ? c.violet : c.accent },
+                          styles.radioCircle,
+                          isActive
+                            ? { backgroundColor: c.primary, borderColor: c.primary }
+                            : { borderColor: c.borderStrong },
                         ]}
                       >
-                        {m.badge}
-                      </Text>
+                        {isActive && <Check size={13} color="#FFFFFF" strokeWidth={3} />}
+                      </View>
                     </View>
+                  );
+
+                  return (
+                    <TouchableOpacity
+                      key={m.id}
+                      onPress={() => handleModelSelect(m.id)}
+                      activeOpacity={0.82}
+                    >
+                      {isActive ? (
+                        <LinearGradient
+                          colors={gradColors}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 1 }}
+                          style={styles.activeModelBorder}
+                        >
+                          <View style={[styles.modelCard, { backgroundColor: c.surface }]}>
+                            {inner}
+                          </View>
+                        </LinearGradient>
+                      ) : (
+                        <View
+                          style={[
+                            styles.modelCard,
+                            styles.inactiveModelCard,
+                            { backgroundColor: c.surface, borderColor: c.border },
+                          ]}
+                        >
+                          {inner}
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {/* API Keys */}
+        <View style={styles.sectionHeader}>
+          <KeyRound size={15} color={c.accent} />
+          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>API Keys</Text>
+        </View>
+        <View style={styles.keysStack}>
+          {PROVIDERS.map((providerId) => {
+            const meta = PROVIDER_META[providerId];
+            const value = getApiKeyForProvider(keys, providerId);
+            const hasKey = value.trim().length > 0;
+            const revealed = revealedKeys[providerId];
+
+            return (
+              <View
+                key={providerId}
+                style={[
+                  styles.apiCard,
+                  { backgroundColor: c.surface, borderColor: c.border },
+                ]}
+              >
+                <View style={styles.apiCardTop}>
+                  <View style={styles.apiStatusRow}>
+                    <View
+                      style={[
+                        styles.statusDot,
+                        { backgroundColor: hasKey ? c.success : '#F59E0B' },
+                      ]}
+                    />
+                    <Text style={[styles.apiCardTitle, { color: c.text }]}>
+                      {meta.keyLabel}
+                    </Text>
                   </View>
-                  <Text style={[styles.modelTagline, { color: c.textSecondary }]}>
-                    {m.tagline} · {m.providerLabel}
-                  </Text>
-                  <Text style={[styles.modelDesc, { color: c.textMuted }]}>
-                    {m.description}
-                  </Text>
+                  <TouchableOpacity
+                    onPress={() => Linking.openURL(meta.keyUrl).catch(() => {})}
+                    style={styles.getKeyLink}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={[styles.getKeyText, { color: meta.badgeColor }]}>
+                      {meta.keyUrlLabel}
+                    </Text>
+                    <ExternalLink size={12} color={meta.badgeColor} />
+                  </TouchableOpacity>
                 </View>
 
                 <View
                   style={[
-                    styles.radioCircle,
-                    isActive
-                      ? { backgroundColor: c.primary, borderColor: c.primary }
-                      : { borderColor: c.borderStrong },
+                    styles.keyInputWrap,
+                    { backgroundColor: c.inputBg, borderColor: c.borderStrong },
                   ]}
                 >
-                  {isActive && <Check size={13} color="#FFFFFF" strokeWidth={3} />}
+                  <TextInput
+                    style={[styles.keyInput, { color: c.text }]}
+                    placeholder={meta.keyPlaceholder}
+                    placeholderTextColor={c.textMuted}
+                    value={value}
+                    onChangeText={(next) => setProviderApiKey(providerId, next)}
+                    secureTextEntry={!revealed}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <TouchableOpacity
+                    onPress={() => toggleReveal(providerId)}
+                    hitSlop={8}
+                    style={styles.keyActionIcon}
+                  >
+                    {revealed ? (
+                      <EyeOff size={17} color={c.textSecondary} />
+                    ) : (
+                      <Eye size={17} color={c.textSecondary} />
+                    )}
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.keyBtnsRow}>
+                  <TouchableOpacity
+                    style={[styles.keyHelperBtn, { backgroundColor: c.surfaceLight }]}
+                    onPress={() => handlePasteKey(providerId)}
+                    activeOpacity={0.75}
+                  >
+                    <ClipboardPaste size={13} color={c.text} />
+                    <Text style={[styles.keyHelperText, { color: c.text }]}>Paste</Text>
+                  </TouchableOpacity>
+
+                  {hasKey && (
+                    <TouchableOpacity
+                      style={[styles.keyHelperBtn, { backgroundColor: c.dangerGlow }]}
+                      onPress={() => setProviderApiKey(providerId, '')}
+                      activeOpacity={0.75}
+                    >
+                      <Trash2 size={13} color={c.danger} />
+                      <Text style={[styles.keyHelperText, { color: c.danger }]}>Clear</Text>
+                    </TouchableOpacity>
+                  )}
+
+                  <Text style={[styles.savedHint, { color: c.textMuted }]}>
+                    {hasKey ? 'Saved locally' : 'Not configured'}
+                  </Text>
                 </View>
               </View>
             );
-
-            return (
-              <TouchableOpacity
-                key={m.id}
-                onPress={() => handleModelSelect(m.id)}
-                activeOpacity={0.82}
-              >
-                {isActive ? (
-                  <LinearGradient
-                    colors={gradColors}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.activeModelBorder}
-                  >
-                    <View style={[styles.modelCard, { backgroundColor: c.surface }]}>
-                      {inner}
-                    </View>
-                  </LinearGradient>
-                ) : (
-                  <View
-                    style={[
-                      styles.modelCard,
-                      styles.inactiveModelCard,
-                      { backgroundColor: c.surface, borderColor: c.border },
-                    ]}
-                  >
-                    {inner}
-                  </View>
-                )}
-              </TouchableOpacity>
-            );
           })}
-        </View>
-
-        {/* API Key */}
-        <View style={styles.sectionHeader}>
-          <KeyRound size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>
-            Gemini API Key
-          </Text>
-        </View>
-        <View
-          style={[
-            styles.apiCard,
-            { backgroundColor: c.surface, borderColor: c.border },
-          ]}
-        >
-          <View style={styles.apiStatusRow}>
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: hasKey ? c.success : '#F59E0B' },
-              ]}
-            />
-            <Text style={[styles.apiStatusText, { color: c.textSecondary }]}>
-              {hasKey ? 'Key saved locally on device' : 'Required to send messages'}
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.keyInputWrap,
-              { backgroundColor: c.inputBg, borderColor: c.borderStrong },
-            ]}
-          >
-            <TextInput
-              style={[styles.keyInput, { color: c.text }]}
-              placeholder="AIzaSy…"
-              placeholderTextColor={c.textMuted}
-              value={geminiApiKey}
-              onChangeText={setGeminiApiKey}
-              secureTextEntry={!showKey}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <TouchableOpacity
-              onPress={() => setShowKey((v) => !v)}
-              hitSlop={8}
-              style={styles.keyActionIcon}
-            >
-              {showKey ? (
-                <EyeOff size={18} color={c.textSecondary} />
-              ) : (
-                <Eye size={18} color={c.textSecondary} />
-              )}
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.keyBtnsRow}>
-            <TouchableOpacity
-              style={[styles.keyHelperBtn, { backgroundColor: c.surfaceLight }]}
-              onPress={handlePasteKey}
-              activeOpacity={0.75}
-            >
-              <ClipboardPaste size={14} color={c.text} />
-              <Text style={[styles.keyHelperText, { color: c.text }]}>Paste</Text>
-            </TouchableOpacity>
-
-            {hasKey && (
-              <TouchableOpacity
-                style={[styles.keyHelperBtn, { backgroundColor: c.dangerGlow }]}
-                onPress={() => setGeminiApiKey('')}
-                activeOpacity={0.75}
-              >
-                <Trash2 size={14} color={c.danger} />
-                <Text style={[styles.keyHelperText, { color: c.danger }]}>Clear</Text>
-              </TouchableOpacity>
-            )}
-
-            <TouchableOpacity
-              style={[styles.keyHelperBtn, { backgroundColor: c.primaryGlow, flex: 1 }]}
-              onPress={() => Linking.openURL('https://aistudio.google.com/apikey').catch(() => {})}
-              activeOpacity={0.75}
-            >
-              <ExternalLink size={14} color={c.primary} />
-              <Text style={[styles.keyHelperText, { color: c.primary }]}>
-                Get key at AI Studio
-              </Text>
-            </TouchableOpacity>
-          </View>
         </View>
 
         {/* Data & Backup */}
@@ -553,8 +618,7 @@ export default function SettingsScreen() {
                 style={[
                   styles.noticeText,
                   {
-                    color:
-                      backupNotice.type === 'success' ? c.success : c.danger,
+                    color: backupNotice.type === 'success' ? c.success : c.danger,
                   },
                 ]}
               >
@@ -573,7 +637,7 @@ export default function SettingsScreen() {
         >
           <ShieldCheck size={18} color={c.success} />
           <Text style={[styles.privacyText, { color: c.textSecondary }]}>
-            Your API key, profile name, and conversations are stored exclusively in an
+            Your API keys, profile name, and conversations are stored exclusively in an
             isolated local SQLite database on this device.
           </Text>
         </View>
@@ -664,92 +728,129 @@ const styles = StyleSheet.create({
   },
   segmentLabel: { fontSize: 14, fontWeight: '600' },
 
-  modelsStack: { gap: 12 },
-  activeModelBorder: { borderRadius: 22, padding: 1.5 },
-  modelCard: { borderRadius: 20.5, padding: 15 },
-  inactiveModelCard: { borderWidth: 1, borderRadius: 22 },
+  groupsStack: { gap: 18 },
+  providerGroup: { gap: 8 },
+  providerGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+  },
+  providerGroupTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  providerGroupSub: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  modelsStack: { gap: 8 },
+  activeModelBorder: { borderRadius: 19, padding: 1.5 },
+  modelCard: { borderRadius: 17.5, paddingHorizontal: 14, paddingVertical: 12 },
+  inactiveModelCard: { borderWidth: 1, borderRadius: 19 },
   modelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 13,
+    gap: 12,
   },
   modelIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modelMeta: { flex: 1 },
+  modelMeta: { flex: 1, minWidth: 0 },
   modelNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
-  modelName: { fontSize: 15.5, fontWeight: '700' },
+  modelName: { fontSize: 14.5, fontWeight: '700', flexShrink: 1 },
   badgePill: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
   },
-  badgeText: { fontSize: 10.5, fontWeight: '700' },
-  modelTagline: { fontSize: 12, fontWeight: '500', marginTop: 2 },
-  modelDesc: { fontSize: 12, lineHeight: 16.5, marginTop: 4 },
+  badgeText: { fontSize: 9.5, fontWeight: '800' },
+  modelTagline: { fontSize: 11.5, fontWeight: '500', marginTop: 2 },
   radioCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
 
+  keysStack: { gap: 10 },
   apiCard: {
-    borderRadius: 22,
+    borderRadius: 20,
     borderWidth: 1,
-    padding: 16,
-    gap: 12,
+    padding: 14,
+    gap: 10,
+  },
+  apiCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   apiStatusRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
   },
   statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
-  apiStatusText: { fontSize: 12.5, fontWeight: '600' },
+  apiCardTitle: { fontSize: 13.5, fontWeight: '700' },
+  getKeyLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  getKeyText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
   keyInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 14,
+    borderRadius: 13,
     borderWidth: 1,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
   },
   keyInput: {
     flex: 1,
-    paddingVertical: 13,
-    fontSize: 14.5,
+    paddingVertical: 11,
+    fontSize: 14,
     fontFamily: 'monospace',
   },
   keyActionIcon: { padding: 4 },
   keyBtnsRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
-    flexWrap: 'wrap',
   },
   keyHelperBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 9.5,
-    borderRadius: 11,
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7.5,
+    borderRadius: 10,
   },
-  keyHelperText: { fontSize: 12.5, fontWeight: '600' },
+  keyHelperText: { fontSize: 12, fontWeight: '600' },
+  savedHint: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    marginLeft: 'auto',
+  },
 
   backupCard: {
     borderRadius: 22,

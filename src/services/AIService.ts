@@ -1,7 +1,9 @@
 import { fetch as expoFetch } from 'expo/fetch';
-import { getModelById } from '@/src/config/models';
+import { getModelById, PROVIDER_META } from '@/src/config/models';
 
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const TOKENHARBOR_API_URL = 'https://tokenharbor.ai/v1/chat/completions';
+const NVIDIA_NIM_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 
 export interface AIMessage {
   role: 'user' | 'model' | 'assistant';
@@ -9,10 +11,15 @@ export interface AIMessage {
   content?: string;
 }
 
-export interface SendMessageOptions {
+export interface ApiKeysInput {
+  geminiApiKey: string;
+  tokenHarborApiKey: string;
+  nvidiaApiKey: string;
+}
+
+export interface SendMessageOptions extends ApiKeysInput {
   messages: AIMessage[];
   model: string;
-  geminiApiKey: string;
   signal?: AbortSignal;
 }
 
@@ -41,17 +48,34 @@ interface GeminiStreamPayload {
   };
 }
 
-function parseGeminiError(rawBody: string, status: number): string {
+interface OpenAIStreamPayload {
+  choices?: {
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+    };
+    message?: {
+      content?: string | null;
+    };
+  }[];
+  error?: {
+    message?: string;
+    code?: string | number;
+  };
+}
+
+function parseProviderError(providerLabel: string, rawBody: string, status: number): string {
   try {
     const parsed = JSON.parse(rawBody);
-    const message = parsed?.error?.message;
+    const message = parsed?.error?.message ?? parsed?.message ?? parsed?.detail;
     if (typeof message === 'string' && message.trim().length > 0) {
-      return `Gemini API (${status}): ${message.trim()}`;
+      return `${providerLabel} API (${status}): ${message.trim()}`;
     }
   } catch {
     // Fall back to raw body
   }
-  return `Gemini API (${status}): ${rawBody || 'Request failed'}`;
+  return `${providerLabel} API (${status}): ${rawBody || 'Request failed'}`;
 }
 
 function buildGeminiContents(messages: AIMessage[]) {
@@ -61,11 +85,20 @@ function buildGeminiContents(messages: AIMessage[]) {
   }));
 }
 
+function buildOpenAIMessages(messages: AIMessage[]) {
+  return messages.map((m) => ({
+    role: m.role === 'model' ? 'assistant' : m.role,
+    content: m.content ?? m.parts?.map((p) => p.text).join('') ?? '',
+  }));
+}
+
 export class AIService {
   static async sendMessage({
     messages,
     model,
     geminiApiKey,
+    tokenHarborApiKey,
+    nvidiaApiKey,
     signal,
   }: SendMessageOptions): Promise<string> {
     const modelConfig = getModelById(model);
@@ -76,8 +109,24 @@ export class AIService {
     switch (modelConfig.provider) {
       case 'gemini':
         return this.sendGeminiMessage(messages, modelConfig.id, geminiApiKey, signal);
-      default:
-        throw new Error(`Provider "${modelConfig.provider}" is not configured yet.`);
+      case 'tokenharbor':
+        return this.sendOpenAICompatible(
+          TOKENHARBOR_API_URL,
+          PROVIDER_META.tokenharbor.label,
+          messages,
+          modelConfig.id,
+          tokenHarborApiKey,
+          signal
+        );
+      case 'nvidia':
+        return this.sendOpenAICompatible(
+          NVIDIA_NIM_API_URL,
+          PROVIDER_META.nvidia.label,
+          messages,
+          modelConfig.id,
+          nvidiaApiKey,
+          signal
+        );
     }
   }
 
@@ -85,6 +134,8 @@ export class AIService {
     messages,
     model,
     geminiApiKey,
+    tokenHarborApiKey,
+    nvidiaApiKey,
     signal,
     onChunk,
     onStatus,
@@ -104,10 +155,32 @@ export class AIService {
           onStatus,
           signal
         );
-      default:
-        throw new Error(`Provider "${modelConfig.provider}" is not configured yet.`);
+      case 'tokenharbor':
+        return this.streamOpenAICompatible(
+          TOKENHARBOR_API_URL,
+          PROVIDER_META.tokenharbor.label,
+          messages,
+          modelConfig.id,
+          tokenHarborApiKey,
+          onChunk,
+          onStatus,
+          signal
+        );
+      case 'nvidia':
+        return this.streamOpenAICompatible(
+          NVIDIA_NIM_API_URL,
+          PROVIDER_META.nvidia.label,
+          messages,
+          modelConfig.id,
+          nvidiaApiKey,
+          onChunk,
+          onStatus,
+          signal
+        );
     }
   }
+
+  // ── Gemini ────────────────────────────────────────────────────────────────
 
   private static async sendGeminiMessage(
     messages: AIMessage[],
@@ -130,7 +203,7 @@ export class AIService {
 
     if (!response.ok) {
       const errorBody = await response.text();
-      throw new Error(parseGeminiError(errorBody, response.status));
+      throw new Error(parseProviderError('Gemini', errorBody, response.status));
     }
 
     const data: GeminiStreamPayload = await response.json();
@@ -177,12 +250,11 @@ export class AIService {
 
     if (!response.ok) {
       const errorBody = await response.text();
-      throw new Error(parseGeminiError(errorBody, response.status));
+      throw new Error(parseProviderError('Gemini', errorBody, response.status));
     }
 
     const reader = response.body?.getReader();
     if (!reader) {
-      // Graceful fallback if the runtime does not provide a readable stream
       const text = await this.sendGeminiMessage(messages, model, apiKey, signal);
       if (text) {
         onStatus?.('streaming');
@@ -197,7 +269,7 @@ export class AIService {
     let startedStreaming = false;
     let sawThought = false;
 
-    const processEventLine = (rawLine: string) => {
+    const processLine = (rawLine: string) => {
       const line = rawLine.trim();
       if (!line || !line.startsWith('data:')) return;
 
@@ -253,21 +325,173 @@ export class AIService {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          processEventLine(line);
-        }
+        for (const line of lines) processLine(line);
       }
-
       buffer += decoder.decode();
       if (buffer.trim()) {
-        for (const line of buffer.split(/\r?\n/)) {
-          processEventLine(line);
+        for (const line of buffer.split(/\r?\n/)) processLine(line);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return accumulated;
+  }
+
+  // ── OpenAI-Compatible (TokenHarbor & NVIDIA NIM) ──────────────────────────
+
+  private static async sendOpenAICompatible(
+    endpoint: string,
+    providerLabel: string,
+    messages: AIMessage[],
+    model: string,
+    apiKey: string,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey) {
+      throw new Error(`${providerLabel} API key is required. Add your key in Settings to start chatting.`);
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${trimmedKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        messages: buildOpenAIMessages(messages),
+        stream: false,
+      }),
+      signal,
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throw new Error(parseProviderError(providerLabel, errorBody, response.status));
+    }
+
+    const data: OpenAIStreamPayload = await response.json();
+    return data.choices?.[0]?.message?.content ?? '';
+  }
+
+  private static async streamOpenAICompatible(
+    endpoint: string,
+    providerLabel: string,
+    messages: AIMessage[],
+    model: string,
+    apiKey: string,
+    onChunk: (accumulatedText: string, delta: string) => void,
+    onStatus?: (status: 'thinking' | 'streaming') => void,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey) {
+      throw new Error(`${providerLabel} API key is required. Add your key in Settings to start chatting.`);
+    }
+
+    const response = await expoFetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${trimmedKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({
+        model,
+        messages: buildOpenAIMessages(messages),
+        stream: true,
+      }),
+      signal,
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throw new Error(parseProviderError(providerLabel, errorBody, response.status));
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      const text = await this.sendOpenAICompatible(
+        endpoint,
+        providerLabel,
+        messages,
+        model,
+        apiKey,
+        signal
+      );
+      if (text) {
+        onStatus?.('streaming');
+        onChunk(text, text);
+      }
+      return text;
+    }
+
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let accumulated = '';
+    let startedStreaming = false;
+    let sawThought = false;
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('data:')) return;
+
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr || jsonStr === '[DONE]') return;
+
+      let payload: OpenAIStreamPayload;
+      try {
+        payload = JSON.parse(jsonStr);
+      } catch {
+        return;
+      }
+
+      if (payload.error?.message) {
+        throw new Error(
+          `${providerLabel} API (${payload.error.code ?? 'error'}): ${payload.error.message}`
+        );
+      }
+
+      const deltaObj = payload.choices?.[0]?.delta;
+      if (!deltaObj) return;
+
+      if (
+        (deltaObj.reasoning_content || deltaObj.reasoning) &&
+        !startedStreaming &&
+        !sawThought
+      ) {
+        sawThought = true;
+        onStatus?.('thinking');
+      }
+
+      const delta = typeof deltaObj.content === 'string' ? deltaObj.content : '';
+      if (delta) {
+        if (!startedStreaming) {
+          startedStreaming = true;
+          onStatus?.('streaming');
         }
+        accumulated += delta;
+        onChunk(accumulated, delta);
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) processLine(line);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split(/\r?\n/)) processLine(line);
       }
     } finally {
       reader.releaseLock();

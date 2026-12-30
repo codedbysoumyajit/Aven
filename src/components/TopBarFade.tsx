@@ -9,15 +9,15 @@ export function TopBarFade() {
   const isDark = useIsDark();
 
   const colors: [string, string, string] = isDark
-    ? ['rgba(4, 5, 11, 0.92)', 'rgba(4, 5, 11, 0.56)', 'rgba(4, 5, 11, 0)']
-    : ['rgba(247, 249, 254, 0.94)', 'rgba(247, 249, 254, 0.58)', 'rgba(247, 249, 254, 0)'];
+    ? ['rgba(4, 5, 11, 0.30)', 'rgba(4, 5, 11, 0.10)', 'rgba(4, 5, 11, 0)']
+    : ['rgba(247, 249, 254, 0.48)', 'rgba(247, 249, 254, 0.16)', 'rgba(247, 249, 254, 0)'];
 
   return (
     <LinearGradient
       colors={colors}
-      locations={[0, 0.55, 1]}
+      locations={[0, 0.5, 1]}
       pointerEvents="none"
-      style={[styles.fade, { height: headerHeight + 24 }]}
+      style={[styles.fade, { height: headerHeight + 8 }]}
     />
   );
 }
