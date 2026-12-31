@@ -1,5 +1,15 @@
 export type ModelProvider = 'gemini' | 'tokenharbor' | 'nvidia';
 
+export type AttachmentKind = 'image' | 'video' | 'document' | 'textFile' | 'audio';
+
+export interface ModelCapabilities {
+  image: boolean;
+  video: boolean;
+  document: boolean; // PDF / rich binary documents
+  textFile: boolean; // plain text / code / markdown / json / csv
+  audio: boolean;
+}
+
 export interface ProviderMeta {
   id: ModelProvider;
   label: string;
@@ -69,6 +79,7 @@ export interface AIModel {
   description: string;
   contextWindow: string;
   accentType: 'helium' | 'hydrogen' | 'tokenharbor' | 'nvidia';
+  capabilities: ModelCapabilities;
 }
 
 export const AI_MODELS: readonly AIModel[] = [
@@ -85,6 +96,13 @@ export const AI_MODELS: readonly AIModel[] = [
       'Next-generation Gemini workhorse engineered for rapid reasoning, crisp writing, and high-throughput coding.',
     contextWindow: '1M',
     accentType: 'helium',
+    capabilities: {
+      image: true,
+      video: true,
+      document: true,
+      textFile: true,
+      audio: true,
+    },
   },
   {
     id: 'gemini-4-hydrogen',
@@ -98,6 +116,13 @@ export const AI_MODELS: readonly AIModel[] = [
       'Efficient Gemini 4 model tuned for everyday coding, agentic loops, and fluid real-time conversations.',
     contextWindow: '1M',
     accentType: 'hydrogen',
+    capabilities: {
+      image: true,
+      video: true,
+      document: true,
+      textFile: true,
+      audio: true,
+    },
   },
 
   // ── TokenHarbor Free ───────────────────────────────────────
@@ -108,11 +133,18 @@ export const AI_MODELS: readonly AIModel[] = [
     provider: 'tokenharbor',
     providerLabel: 'TokenHarbor',
     badge: 'Free',
-    tagline: 'Fast reasoning · Free',
+    tagline: 'Fast reasoning · Vision',
     description:
       'High-speed DeepSeek model via TokenHarbor built for coding, math, and sharp step-by-step answers.',
     contextWindow: '128K',
     accentType: 'tokenharbor',
+    capabilities: {
+      image: true,
+      video: false,
+      document: false,
+      textFile: true,
+      audio: false,
+    },
   },
   {
     id: 'mimo-v2.6-flash:free',
@@ -126,6 +158,13 @@ export const AI_MODELS: readonly AIModel[] = [
       'Xiaomi efficiency-focused reasoning MoE served free on TokenHarbor with deep context capacity.',
     contextWindow: '1M',
     accentType: 'tokenharbor',
+    capabilities: {
+      image: true,
+      video: true,
+      document: false,
+      textFile: true,
+      audio: false,
+    },
   },
 
   // ── NVIDIA NIM Free ────────────────────────────────────────
@@ -141,6 +180,13 @@ export const AI_MODELS: readonly AIModel[] = [
       'NVIDIA flagship multimodal MoE model combining visual reasoning and strong agentic coding.',
     contextWindow: '128K',
     accentType: 'nvidia',
+    capabilities: {
+      image: true,
+      video: true,
+      document: false,
+      textFile: true,
+      audio: false,
+    },
   },
   {
     id: 'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -154,6 +200,13 @@ export const AI_MODELS: readonly AIModel[] = [
       'Ultra-responsive hybrid Mamba-2 MoE tuned for snappy interactive chats and agentic throughput.',
     contextWindow: '128K',
     accentType: 'nvidia',
+    capabilities: {
+      image: false,
+      video: false,
+      document: false,
+      textFile: true,
+      audio: false,
+    },
   },
 ] as const;
 
@@ -177,4 +230,18 @@ export function getModelsByProvider(): { provider: ProviderMeta; models: AIModel
     provider: PROVIDER_META[providerId],
     models: AI_MODELS.filter((m) => m.provider === providerId),
   }));
+}
+
+export function isAttachmentSupported(
+  kind: AttachmentKind,
+  model?: AIModel
+): boolean {
+  if (!model) return false;
+  return Boolean(model.capabilities[kind]);
+}
+
+export function hasAnyAttachmentCapability(model?: AIModel): boolean {
+  if (!model) return false;
+  const c = model.capabilities;
+  return c.image || c.video || c.document || c.textFile || c.audio;
 }

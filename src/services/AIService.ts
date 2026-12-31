@@ -1,5 +1,6 @@
 import { fetch as expoFetch } from 'expo/fetch';
 import { getModelById, PROVIDER_META } from '@/src/config/models';
+import { ChatAttachment } from '@/src/store/useChatStore';
 
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const TOKENHARBOR_API_URL = 'https://tokenharbor.ai/v1/chat/completions';
@@ -9,6 +10,7 @@ export interface AIMessage {
   role: 'user' | 'model' | 'assistant';
   parts?: { text: string }[];
   content?: string;
+  attachments?: ChatAttachment[];
 }
 
 export interface ApiKeysInput {
@@ -79,18 +81,87 @@ function parseProviderError(providerLabel: string, rawBody: string, status: numb
   return `${providerLabel} API (${status}): ${rawBody || 'Request failed'}`;
 }
 
+function formatTextFileBlock(att: ChatAttachment): string {
+  return `\n\n--- Attached file: ${att.name} ---\n\`\`\`\n${att.textContent ?? ''}\n\`\`\``;
+}
+
 function buildGeminiContents(messages: AIMessage[]) {
-  return messages.map((m) => ({
-    role: m.role === 'assistant' ? 'model' : m.role,
-    parts: m.parts ?? [{ text: m.content ?? '' }],
-  }));
+  return messages.map((m) => {
+    if (m.parts) {
+      return {
+        role: m.role === 'assistant' ? 'model' : m.role,
+        parts: m.parts,
+      };
+    }
+
+    const parts: Record<string, unknown>[] = [];
+    let combinedText = m.content ?? '';
+
+    if (m.attachments?.length) {
+      for (const att of m.attachments) {
+        if (att.kind === 'textFile' && att.textContent) {
+          combinedText += formatTextFileBlock(att);
+        } else if (att.base64) {
+          parts.push({
+            inlineData: {
+              mimeType: att.mimeType,
+              data: att.base64,
+            },
+          });
+        }
+      }
+    }
+
+    const textPart = combinedText.trim() || (parts.length > 0 ? 'Analyze this attachment.' : '');
+    if (textPart) {
+      parts.unshift({ text: textPart });
+    }
+
+    return {
+      role: m.role === 'assistant' ? 'model' : m.role,
+      parts,
+    };
+  });
 }
 
 function buildOpenAIMessages(messages: AIMessage[], systemPrompt?: string) {
-  const mapped = messages.map((m) => ({
-    role: m.role === 'model' ? 'assistant' : m.role,
-    content: m.content ?? m.parts?.map((p) => p.text).join('') ?? '',
-  }));
+  const mapped = messages.map((m) => {
+    const role = m.role === 'model' ? 'assistant' : m.role;
+    let combinedText = m.content ?? m.parts?.map((p) => p.text).join('') ?? '';
+    const mediaParts: Record<string, unknown>[] = [];
+
+    if (m.attachments?.length) {
+      for (const att of m.attachments) {
+        if (att.kind === 'textFile' && att.textContent) {
+          combinedText += formatTextFileBlock(att);
+        } else if (
+          (att.kind === 'image' || att.kind === 'video') &&
+          att.base64
+        ) {
+          mediaParts.push({
+            type: 'image_url',
+            image_url: {
+              url: `data:${att.mimeType};base64,${att.base64}`,
+            },
+          });
+        }
+      }
+    }
+
+    if (mediaParts.length > 0) {
+      const textPart = combinedText.trim() || 'Analyze this attachment.';
+      return {
+        role,
+        content: [{ type: 'text', text: textPart }, ...mediaParts],
+      };
+    }
+
+    return {
+      role,
+      content: combinedText,
+    };
+  });
+
   if (systemPrompt?.trim()) {
     return [{ role: 'system', content: systemPrompt.trim() }, ...mapped];
   }

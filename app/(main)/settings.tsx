@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useHeaderHeight } from '@react-navigation/elements';
@@ -52,7 +53,6 @@ import {
   useSettingsStore,
 } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
-import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
 import { ModelPickerModal } from '@/src/components/ModelPickerModal';
 import { TopBarFade } from '@/src/components/TopBarFade';
@@ -100,6 +100,7 @@ export default function SettingsScreen() {
   const [backupNotice, setBackupNotice] = useState<BackupNotice>(null);
 
   const activeModel = getModelById(model);
+  const profileInitial = (user?.name?.trim() || 'G').charAt(0).toUpperCase();
   const keys = { geminiApiKey, tokenHarborApiKey, nvidiaApiKey };
   const totalMessages = useMemo(
     () => sessions.reduce((acc, s) => acc + s.messages.length, 0),
@@ -208,7 +209,14 @@ export default function SettingsScreen() {
             { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
-          <AvenAvatar size={48} status="online" />
+          <LinearGradient
+            colors={c.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.profileInitialAvatar}
+          >
+            <Text style={styles.profileInitialText}>{profileInitial}</Text>
+          </LinearGradient>
           {editingName ? (
             <View style={styles.editNameRow}>
               <TextInput
@@ -711,6 +719,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 14,
     gap: 13,
+  },
+  profileInitialAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileInitialText: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '700',
   },
   profileMeta: { flex: 1 },
   profileName: { fontSize: 16.5, fontWeight: '700', letterSpacing: -0.2 },

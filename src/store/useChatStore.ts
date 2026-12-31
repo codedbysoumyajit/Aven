@@ -1,6 +1,19 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { AttachmentKind } from '@/src/config/models';
 import { sqliteStorage } from './sqliteStorage';
+
+export interface ChatAttachment {
+  id: string;
+  kind: AttachmentKind;
+  name: string;
+  mimeType: string;
+  uri: string;
+  size?: number;
+  // Transient only — never persisted into SQLite to keep DB small & fast
+  base64?: string;
+  textContent?: string;
+}
 
 export interface Message {
   id: string;
@@ -12,6 +25,7 @@ export interface Message {
   modelName?: string;
   durationMs?: number;
   savedMemories?: string[];
+  attachments?: ChatAttachment[];
 }
 
 export interface ChatSession {
@@ -80,11 +94,24 @@ export const useChatStore = create<ChatState>()(
 
       addMessage: (sessionId, message) =>
         set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.id === sessionId
-              ? { ...s, messages: [...s.messages, message], updatedAt: Date.now() }
-              : s
-          ),
+          sessions: state.sessions.map((s) => {
+            if (s.id !== sessionId) return s;
+            // Strip large in-memory base64/text payloads before persisting to SQLite
+            const sanitizedMessage: Message = message.attachments
+              ? {
+                  ...message,
+                  attachments: message.attachments.map(({ id, kind, name, mimeType, uri, size }) => ({
+                    id,
+                    kind,
+                    name,
+                    mimeType,
+                    uri,
+                    size,
+                  })),
+                }
+              : message;
+            return { ...s, messages: [...s.messages, sanitizedMessage], updatedAt: Date.now() };
+          }),
         })),
 
       updateMessage: (sessionId, messageId, content, options) =>

@@ -11,6 +11,7 @@ import {
   Alert,
   Keyboard,
   AppState,
+  Image,
   NativeScrollEvent,
   NativeSyntheticEvent,
   ScrollView,
@@ -37,30 +38,43 @@ import {
   Bug,
   Check,
   Copy,
+  FileText,
   KeyRound,
+  Mic,
+  Plus,
   Radar,
   RotateCcw,
   Square,
   Terminal,
   Trash2,
+  Video,
   Workflow,
+  X,
 } from 'lucide-react-native';
 import { useAuthStore } from '@/src/store/useAuthStore';
-import { useChatStore, Message } from '@/src/store/useChatStore';
+import { useChatStore, ChatAttachment, Message } from '@/src/store/useChatStore';
 import { useMemoryStore } from '@/src/store/useMemoryStore';
 import { getApiKeyForProvider, useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { AIService, AIMessage } from '@/src/services/AIService';
+import { AttachmentService, formatBytes } from '@/src/services/AttachmentService';
 import {
   buildRecentTopicsSummary,
   extractMemoriesFromUserMessage,
   stripAndExtractMemoryTags,
 } from '@/src/services/MemoryService';
-import { getModelById, getModelDisplayName, PROVIDER_META } from '@/src/config/models';
+import {
+  getModelById,
+  getModelDisplayName,
+  hasAnyAttachmentCapability,
+  isAttachmentSupported,
+  PROVIDER_META,
+} from '@/src/config/models';
 import { buildAvenSystemPrompt } from '@/src/config/persona';
 import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
 import { MarkdownRenderer } from '@/src/components/MarkdownRenderer';
 import { AvenAvatar } from '@/src/components/AvenAvatar';
+import { AttachmentSheet, PickerAction } from '@/src/components/AttachmentSheet';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
 import { TopBarFade } from '@/src/components/TopBarFade';
 
@@ -176,32 +190,71 @@ const MessageRow = React.memo(
       return (
         <Animated.View entering={FadeInDown.duration(240)} style={styles.userRow}>
           <View style={styles.userColumn}>
-            <View
-              style={[
-                styles.userBubble,
-                {
-                  backgroundColor: c.userBubble,
-                  borderColor: c.userBubbleBorder,
-                  maxWidth: maxUserWidth,
-                },
-              ]}
-            >
-              <Text style={[styles.userText, { color: c.text }]} selectable>
-                {item.content}
-              </Text>
-            </View>
-            <View style={styles.userActions}>
-              <TouchableOpacity
-                onPress={handleCopy}
-                hitSlop={8}
-                style={styles.inlineIconBtn}
-              >
-                {copied ? (
-                  <Check size={13} color={c.primary} />
-                ) : (
-                  <Copy size={13} color={c.textMuted} />
+            {item.attachments && item.attachments.length > 0 && (
+              <View style={[styles.userAttachWrap, { maxWidth: maxUserWidth }]}>
+                {item.attachments.map((att) =>
+                  att.kind === 'image' ? (
+                    <Image
+                      key={att.id}
+                      source={{ uri: att.uri }}
+                      style={[styles.userAttachImage, { borderColor: c.borderStrong }]}
+                    />
+                  ) : (
+                    <View
+                      key={att.id}
+                      style={[
+                        styles.userAttachPill,
+                        { backgroundColor: c.surface, borderColor: c.borderStrong },
+                      ]}
+                    >
+                      {att.kind === 'video' ? (
+                        <Video size={14} color={c.accent} />
+                      ) : att.kind === 'audio' ? (
+                        <Mic size={14} color={c.accent} />
+                      ) : (
+                        <FileText size={14} color={c.accent} />
+                      )}
+                      <Text
+                        style={[styles.userAttachName, { color: c.text }]}
+                        numberOfLines={1}
+                      >
+                        {att.name}
+                      </Text>
+                    </View>
+                  )
                 )}
-              </TouchableOpacity>
+              </View>
+            )}
+            {Boolean(item.content.trim()) && (
+              <View
+                style={[
+                  styles.userBubble,
+                  {
+                    backgroundColor: c.userBubble,
+                    borderColor: c.userBubbleBorder,
+                    maxWidth: maxUserWidth,
+                  },
+                ]}
+              >
+                <Text style={[styles.userText, { color: c.text }]} selectable>
+                  {item.content}
+                </Text>
+              </View>
+            )}
+            <View style={styles.userActions}>
+              {Boolean(item.content.trim()) && (
+                <TouchableOpacity
+                  onPress={handleCopy}
+                  hitSlop={8}
+                  style={styles.inlineIconBtn}
+                >
+                  {copied ? (
+                    <Check size={13} color={c.primary} />
+                  ) : (
+                    <Copy size={13} color={c.textMuted} />
+                  )}
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 onPress={() => onDelete(item.id)}
                 hitSlop={8}
@@ -343,6 +396,8 @@ MessageRow.displayName = 'MessageRow';
 
 export default function ChatScreen() {
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const [loading, setLoading] = useState(false);
   const [thinkingStatus, setThinkingStatus] = useState<string | undefined>(undefined);
@@ -386,6 +441,7 @@ export default function ChatScreen() {
     [currentSession?.messages]
   );
   const activeModel = getModelById(model);
+  const canAttach = hasAnyAttachmentCapability(activeModel);
   const activeProviderMeta = activeModel ? PROVIDER_META[activeModel.provider] : PROVIDER_META.gemini;
   const activeApiKey = activeModel
     ? getApiKeyForProvider({ geminiApiKey, tokenHarborApiKey, nvidiaApiKey }, activeModel.provider)
@@ -477,7 +533,12 @@ export default function ChatScreen() {
   }, [messages.length, scrollToEnd]);
 
   const sendToAI = useCallback(
-    async (sessionId: string, promptText: string, replaceAiId?: string) => {
+    async (
+      sessionId: string,
+      promptText: string,
+      replaceAiId?: string,
+      pendingAttachments?: ChatAttachment[]
+    ) => {
       if (!activeApiKey.trim()) {
         Alert.alert(
           `${activeProviderMeta.label} API Key Needed`,
@@ -539,10 +600,34 @@ export default function ChatScreen() {
         const allSessions = useChatStore.getState().sessions;
         const sessionMessages =
           allSessions.find((s) => s.id === sessionId)?.messages ?? [];
-        const history: AIMessage[] = sessionMessages
-          .filter((m) => m.content && !m.isLoading && m.id !== aiMsgId)
-          .slice(-24)
-          .map((m) => ({ role: m.role, content: m.content }));
+        const targetUserMsgIndex = sessionMessages
+          .slice()
+          .reverse()
+          .findIndex((m) => m.role === 'user');
+        const lastUserId =
+          targetUserMsgIndex >= 0
+            ? sessionMessages[sessionMessages.length - 1 - targetUserMsgIndex]?.id
+            : undefined;
+
+        const historySlice = sessionMessages
+          .filter((m) => (m.content || m.attachments?.length) && !m.isLoading && m.id !== aiMsgId)
+          .slice(-24);
+
+        const history: AIMessage[] = await Promise.all(
+          historySlice.map(async (m) => {
+            // Attach hydrated media payloads for the active turn's attachments
+            const isActiveTurn = m.id === lastUserId && pendingAttachments?.length;
+            const rawAtts = isActiveTurn ? pendingAttachments : undefined;
+            const hydrated = rawAtts
+              ? await Promise.all(rawAtts.map((a) => AttachmentService.hydrateAttachment(a)))
+              : undefined;
+            return {
+              role: m.role,
+              content: m.content,
+              attachments: hydrated,
+            };
+          })
+        );
 
         const memoryState = useMemoryStore.getState();
         const savedNotes: string[] = [];
@@ -684,6 +769,39 @@ export default function ChatScreen() {
     ]
   );
 
+  const handlePickAttachment = useCallback(
+    async (action: PickerAction) => {
+      if (!activeModel) return;
+      if (attachments.length >= 5) {
+        Alert.alert('Limit reached', 'You can attach up to 5 files per message.');
+        return;
+      }
+      try {
+        let picked: ChatAttachment | null = null;
+        if (action === 'camera') picked = await AttachmentService.pickFromCamera();
+        else if (action === 'image') picked = await AttachmentService.pickImage();
+        else if (action === 'video') picked = await AttachmentService.pickVideo();
+        else if (action === 'document') {
+          picked = await AttachmentService.pickDocument(activeModel.capabilities);
+        } else if (action === 'audio') {
+          picked = await AttachmentService.pickAudio();
+        }
+        if (picked) {
+          setAttachments((prev) => [...prev, picked!]);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        }
+      } catch (error: any) {
+        Alert.alert('Could not attach file', error?.message ?? 'Please try another file.');
+      }
+    },
+    [activeModel, attachments.length]
+  );
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    Haptics.selectionAsync().catch(() => {});
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
   const handleSend = useCallback(
     async (overrideText?: string) => {
       if (loading && !overrideText) {
@@ -693,7 +811,22 @@ export default function ChatScreen() {
       }
 
       const text = (overrideText ?? input).trim();
-      if (!text) return;
+      const outgoingAttachments = overrideText
+        ? []
+        : attachments.filter((a) => isAttachmentSupported(a.kind, activeModel));
+      const unsupportedCount = overrideText
+        ? 0
+        : attachments.length - outgoingAttachments.length;
+
+      if (unsupportedCount > 0) {
+        Alert.alert(
+          'Unsupported attachment',
+          `${activeModel?.name ?? 'This model'} does not support ${unsupportedCount} attached file${unsupportedCount === 1 ? '' : 's'}. Remove them or switch models.`
+        );
+        return;
+      }
+
+      if (!text && outgoingAttachments.length === 0) return;
 
       if (!activeApiKey.trim()) {
         Alert.alert(
@@ -716,15 +849,22 @@ export default function ChatScreen() {
         role: 'user',
         content: text,
         createdAt: Date.now(),
+        attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
       });
 
-      if (!overrideText) setInput('');
+      if (!overrideText) {
+        setInput('');
+        setAttachments([]);
+      }
       scrollToEnd();
-      await sendToAI(sessionId, text);
+      const titleSeed = text || outgoingAttachments[0]?.name || 'New Chat';
+      await sendToAI(sessionId, titleSeed, undefined, outgoingAttachments);
     },
     [
       loading,
       input,
+      attachments,
+      activeModel,
       activeApiKey,
       activeProviderMeta.keyLabel,
       activeProviderMeta.label,
@@ -777,7 +917,7 @@ export default function ChatScreen() {
     [c, handleDeleteMessage, handleRegenerate, handleOpenMemory, loading, lastMessageId, thinkingStatus]
   );
 
-  const canSend = input.trim().length > 0;
+  const canSend = input.trim().length > 0 || attachments.length > 0;
 
   return (
     <View
@@ -912,6 +1052,75 @@ export default function ChatScreen() {
             },
           ]}
         >
+          {/* Attachment Previews */}
+          {attachments.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.pendingStrip}
+            >
+              {attachments.map((att) => {
+                const supported = isAttachmentSupported(att.kind, activeModel);
+                return (
+                  <View
+                    key={att.id}
+                    style={[
+                      styles.pendingItem,
+                      {
+                        backgroundColor: c.surface,
+                        borderColor: supported ? c.borderStrong : c.danger,
+                      },
+                    ]}
+                  >
+                    {att.kind === 'image' ? (
+                      <Image
+                        source={{ uri: att.uri }}
+                        style={styles.pendingThumb}
+                      />
+                    ) : (
+                      <View
+                        style={[styles.pendingIcon, { backgroundColor: c.surfaceLight }]}
+                      >
+                        {att.kind === 'video' ? (
+                          <Video size={15} color={supported ? c.accent : c.danger} />
+                        ) : att.kind === 'audio' ? (
+                          <Mic size={15} color={supported ? c.accent : c.danger} />
+                        ) : (
+                          <FileText size={15} color={supported ? c.accent : c.danger} />
+                        )}
+                      </View>
+                    )}
+                    <View style={styles.pendingMeta}>
+                      <Text
+                        style={[styles.pendingName, { color: c.text }]}
+                        numberOfLines={1}
+                      >
+                        {att.name}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.pendingSub,
+                          { color: supported ? c.textMuted : c.danger },
+                        ]}
+                      >
+                        {supported
+                          ? formatBytes(att.size) || AttachmentService.getKindLabel(att.kind)
+                          : 'Not supported'}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => handleRemoveAttachment(att.id)}
+                      style={[styles.pendingRemove, { backgroundColor: c.surfaceLight }]}
+                      hitSlop={6}
+                    >
+                      <X size={12} color={c.textSecondary} />
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          )}
+
           <LinearGradient
             colors={
               isFocused || loading
@@ -922,7 +1131,26 @@ export default function ChatScreen() {
             end={{ x: 1, y: 1 }}
             style={styles.composerGradientBorder}
           >
-            <View style={[styles.composerInner, { backgroundColor: c.inputBg }]}>
+            <View
+              style={[
+                styles.composerInner,
+                { backgroundColor: c.inputBg, paddingLeft: canAttach ? 8 : 18 },
+              ]}
+            >
+              {canAttach && (
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setAttachSheetOpen(true);
+                  }}
+                  disabled={loading}
+                  activeOpacity={0.75}
+                  style={[styles.attachBtn, { backgroundColor: c.surfaceLight }]}
+                >
+                  <Plus size={19} color={c.text} strokeWidth={2.2} />
+                </TouchableOpacity>
+              )}
+
               <TextInput
                 style={[styles.textInput, { color: c.text }]}
                 placeholder={`Ask Aven (${activeModel?.shortName ?? 'AI'})…`}
@@ -970,6 +1198,16 @@ export default function ChatScreen() {
           )}
         </View>
       </KeyboardAvoidingView>
+
+      {activeModel && canAttach && (
+        <AttachmentSheet
+          visible={attachSheetOpen}
+          modelName={activeModel.name}
+          capabilities={activeModel.capabilities}
+          onSelect={handlePickAttachment}
+          onClose={() => setAttachSheetOpen(false)}
+        />
+      )}
     </View>
   );
 }
@@ -1071,7 +1309,35 @@ const styles = StyleSheet.create({
   },
   userColumn: {
     alignItems: 'flex-end',
-    gap: 4,
+    gap: 5,
+  },
+  userAttachWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  userAttachImage: {
+    width: 148,
+    height: 148,
+    borderRadius: 16,
+    borderWidth: 1,
+    backgroundColor: '#000',
+  },
+  userAttachPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    maxWidth: 220,
+  },
+  userAttachName: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   userBubble: {
     paddingHorizontal: 16,
@@ -1207,6 +1473,62 @@ const styles = StyleSheet.create({
   composerOuter: {
     paddingHorizontal: 14,
     paddingTop: 8,
+  },
+  pendingStrip: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingBottom: 9,
+    paddingHorizontal: 2,
+  },
+  pendingItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 6,
+    paddingRight: 8,
+    maxWidth: 210,
+  },
+  pendingThumb: {
+    width: 38,
+    height: 38,
+    borderRadius: 9,
+    backgroundColor: '#000',
+  },
+  pendingIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingMeta: {
+    flex: 1,
+    minWidth: 50,
+  },
+  pendingName: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  pendingSub: {
+    fontSize: 10.5,
+    marginTop: 1,
+  },
+  pendingRemove: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attachBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 1,
   },
   composerGradientBorder: {
     borderRadius: 28,
