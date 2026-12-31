@@ -15,6 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import {
   ChevronDown,
+  ChevronLeft,
   LogOut,
   Menu,
   MessageSquare,
@@ -116,31 +117,21 @@ function CustomDrawerContent(props: any) {
       {/* Brand Header */}
       <View style={styles.drawerHeader}>
         <View style={styles.brandRow}>
-          <AvenAvatar size={46} status="online" showStatusDot />
-          <View style={styles.brandText}>
-            <View style={styles.brandTitleRow}>
-              <Text style={[styles.drawerTitle, { color: c.text }]}>Aven</Text>
-              <View style={[styles.agentTag, { backgroundColor: c.accentGlow }]}>
-                <Text style={[styles.agentTagText, { color: c.accent }]}>AGENT</Text>
-              </View>
-            </View>
-            <Text style={[styles.drawerSubtitle, { color: c.textMuted }]}>
-              Autonomous AI Workspace
-            </Text>
-          </View>
+          <AvenAvatar size={40} status="online" />
+          <Text style={[styles.drawerTitle, { color: c.text }]}>Aven</Text>
         </View>
 
         {/* New Chat Button */}
-        <TouchableOpacity onPress={handleNewChat} activeOpacity={0.85}>
-          <LinearGradient
-            colors={c.gradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-            style={styles.newChatBtn}
-          >
-            <SquarePen size={17} color="#FFFFFF" strokeWidth={2.2} />
-            <Text style={styles.newChatText}>New chat</Text>
-          </LinearGradient>
+        <TouchableOpacity
+          onPress={handleNewChat}
+          activeOpacity={0.8}
+          style={[
+            styles.newChatBtn,
+            { backgroundColor: c.surfaceLight, borderColor: c.borderStrong },
+          ]}
+        >
+          <SquarePen size={16} color={c.text} strokeWidth={2} />
+          <Text style={[styles.newChatText, { color: c.text }]}>New chat</Text>
         </TouchableOpacity>
 
         {/* Search */}
@@ -453,6 +444,42 @@ export default function MainLayout() {
             ),
           }}
         />
+        <Drawer.Screen
+          name="memory"
+          options={{
+            drawerItemStyle: { display: 'none' },
+            headerTitleAlign: 'center',
+            headerLeft: () => (
+              <TouchableOpacity
+                onPress={() => router.push('/(main)/settings')}
+                style={[
+                  styles.headerIconBtn,
+                  {
+                    marginLeft: 14,
+                    backgroundColor: c.headerGlass,
+                    borderColor: c.headerBorder,
+                  },
+                ]}
+                activeOpacity={0.75}
+              >
+                <ChevronLeft size={20} color={c.text} />
+              </TouchableOpacity>
+            ),
+            headerTitle: () => (
+              <View
+                style={[
+                  styles.titlePill,
+                  {
+                    backgroundColor: c.headerGlass,
+                    borderColor: c.headerBorder,
+                  },
+                ]}
+              >
+                <Text style={[styles.titlePillText, { color: c.text }]}>Memory</Text>
+              </View>
+            ),
+          }}
+        />
       </Drawer>
 
       <ModelPickerModal
@@ -516,33 +543,17 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: 4,
   },
-  brandText: { flex: 1 },
-  brandTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  agentTag: {
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: 6,
-  },
-  agentTagText: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.7,
-  },
-  drawerTitle: { fontSize: 19, fontWeight: '800', letterSpacing: -0.3 },
-  drawerSubtitle: { fontSize: 12, fontWeight: '500', marginTop: 1 },
+  drawerTitle: { fontSize: 20, fontWeight: '700', letterSpacing: -0.3 },
   newChatBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderRadius: 14,
-    paddingVertical: 12.5,
+    borderRadius: 13,
+    borderWidth: 1,
+    paddingVertical: 11.5,
   },
-  newChatText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14.5 },
+  newChatText: { fontWeight: '600', fontSize: 14.5 },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { getDB } from '../services/DatabaseService';
 import { useChatStore } from './useChatStore';
+import { useMemoryStore } from './useMemoryStore';
 import { useSettingsStore } from './useSettingsStore';
 
 export interface User {
@@ -22,6 +23,7 @@ interface AuthState {
 const rehydrateUserStores = async () => {
   await useChatStore.persist.rehydrate();
   await useSettingsStore.persist.rehydrate();
+  await useMemoryStore.persist.rehydrate();
 };
 
 export const useAuthStore = create<AuthState>((set, get) => ({

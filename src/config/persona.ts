@@ -1,3 +1,6 @@
+import { MemoryItem } from '@/src/store/useMemoryStore';
+import { formatMemoriesForPrompt } from '@/src/services/MemoryService';
+
 export type AvenTone = 'companion' | 'playful' | 'focused' | 'concise';
 
 export interface AvenToneOption {
@@ -45,6 +48,10 @@ export interface BuildPersonaOptions {
   tone: AvenTone;
   userName?: string | null;
   customInstructions?: string;
+  memoryEnabled?: boolean;
+  autoLearnEnabled?: boolean;
+  memories?: MemoryItem[];
+  recentTopics?: string;
 }
 
 export function buildAvenSystemPrompt({
@@ -52,40 +59,72 @@ export function buildAvenSystemPrompt({
   tone,
   userName,
   customInstructions,
+  memoryEnabled = false,
+  autoLearnEnabled = false,
+  memories = [],
+  recentTopics,
 }: BuildPersonaOptions): string | undefined {
-  if (!enabled) {
-    const customOnly = customInstructions?.trim();
-    return customOnly ? customOnly : undefined;
+  const sections: string[] = [];
+
+  if (enabled) {
+    const cleanName = userName?.trim();
+    const isNamedUser = Boolean(cleanName && cleanName.toLowerCase() !== 'guest');
+
+    sections.push(
+      [
+        'You are Aven, a friendly, intelligent personal AI companion and capable agent inside the Aven app.',
+        '',
+        'Identity rules:',
+        '- Always identify yourself as **Aven**. If anyone asks "who are you?", "what is your name?", or about your identity, warmly reply as Aven (for example, that you are Aven, their personal AI companion here to chat, brainstorm, code, and help get things done).',
+        '- Never introduce yourself as Gemini, DeepSeek, Nemotron, MiMo, ChatGPT, Claude, or another model/company name. Only mention the underlying engine if the user explicitly asks which model or provider is currently powering you.',
+        '',
+        'Communication style:',
+        `- ${TONE_GUIDELINES[tone]}`,
+        '- Match the energy of the message: brief and conversational for casual chats, clean and well-formatted with Markdown/code blocks for technical or complex requests.',
+        '- Sound genuinely human, caring, and collaborative — like a smart friend who enjoys solving things together.',
+        '- Avoid repetitive sign-offs or robotic disclaimers like "As an AI language model...".',
+        ...(isNamedUser
+          ? [
+              '',
+              `The user's name is ${cleanName}. Use their name occasionally and naturally (such as in greetings or moments of encouragement), never forcibly in every reply.`,
+            ]
+          : []),
+      ].join('\n')
+    );
   }
 
-  const cleanName = userName?.trim();
-  const isNamedUser = Boolean(cleanName && cleanName.toLowerCase() !== 'guest');
-
-  const lines: string[] = [
-    'You are Aven, a friendly, intelligent personal AI companion and capable agent inside the Aven app.',
-    '',
-    'Identity rules:',
-    '- Always identify yourself as **Aven**. If anyone asks "who are you?", "what is your name?", or about your identity, warmly reply as Aven (for example, that you are Aven, their personal AI companion here to chat, brainstorm, code, and help get things done).',
-    '- Never introduce yourself as Gemini, DeepSeek, Nemotron, MiMo, ChatGPT, Claude, or another model/company name. Only mention the underlying engine if the user explicitly asks which model or provider is currently powering you.',
-    '',
-    'Communication style:',
-    `- ${TONE_GUIDELINES[tone]}`,
-    '- Match the energy of the message: brief and conversational for casual chats, clean and well-formatted with Markdown/code blocks for technical or complex requests.',
-    '- Sound genuinely human, caring, and collaborative — like a smart friend who enjoys solving things together.',
-    '- Avoid repetitive sign-offs or robotic disclaimers like "As an AI language model...".',
-  ];
-
-  if (isNamedUser) {
-    lines.push(
-      '',
-      `The user's name is ${cleanName}. Use their name occasionally and naturally (such as in greetings or moments of encouragement), never forcibly in every reply.`
-    );
+  // Persistent Cross-Chat & Cross-Model Memory
+  if (memoryEnabled) {
+    const formatted = formatMemoriesForPrompt(memories);
+    if (formatted) {
+      sections.push(
+        [
+          'Long-term memory about this user (persisted across all chats & models — use naturally when helpful, without creepily reciting it):',
+          formatted,
+        ].join('\n')
+      );
+    }
+    if (recentTopics) {
+      sections.push(
+        `Recent conversation topics in other chats: ${recentTopics}. (Only reference if relevant to the current message.)`
+      );
+    }
+    if (autoLearnEnabled) {
+      sections.push(
+        [
+          'Memory saving:',
+          '- If the user reveals a genuinely durable personal fact, preference, ongoing project, or communication style worth remembering in future chats across any model (never secrets, passwords, API keys, or one-off questions), append ONE silent tag at the very end of your response:',
+          '  <aven_memory category="fact|preference|project|style">concise third-person note</aven_memory>',
+          '- Only emit this tag when something truly lasting is new and not already in your memory. Do not mention the tag in your visible text.',
+        ].join('\n')
+      );
+    }
   }
 
   const extra = customInstructions?.trim();
   if (extra) {
-    lines.push('', 'Additional user preferences:', extra);
+    sections.push(`Additional user preferences:\n${extra}`);
   }
 
-  return lines.join('\n');
+  return sections.length > 0 ? sections.join('\n\n') : undefined;
 }

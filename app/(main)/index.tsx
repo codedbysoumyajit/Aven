@@ -33,6 +33,7 @@ import { useHeaderHeight } from '@react-navigation/elements';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowUp,
+  Brain,
   Bug,
   Check,
   Copy,
@@ -46,9 +47,15 @@ import {
 } from 'lucide-react-native';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore, Message } from '@/src/store/useChatStore';
+import { useMemoryStore } from '@/src/store/useMemoryStore';
 import { getApiKeyForProvider, useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { AIService, AIMessage } from '@/src/services/AIService';
+import {
+  buildRecentTopicsSummary,
+  extractMemoriesFromUserMessage,
+  stripAndExtractMemoryTags,
+} from '@/src/services/MemoryService';
 import { getModelById, getModelDisplayName, PROVIDER_META } from '@/src/config/models';
 import { buildAvenSystemPrompt } from '@/src/config/persona';
 import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
@@ -140,6 +147,7 @@ const MessageRow = React.memo(
     c,
     onDelete,
     onRegenerate,
+    onOpenMemory,
     canRegenerate,
     thinkingStatus,
   }: {
@@ -147,6 +155,7 @@ const MessageRow = React.memo(
     c: ReturnType<typeof useTheme>;
     onDelete: (messageId: string) => void;
     onRegenerate?: () => void;
+    onOpenMemory?: () => void;
     canRegenerate: boolean;
     thinkingStatus?: string;
   }) => {
@@ -247,6 +256,24 @@ const MessageRow = React.memo(
             <View style={styles.aiContentWrap}>
               <MarkdownRenderer content={item.content} />
               {item.isStreaming && <StreamingPulse colors={c.gradient} />}
+              {!isActive && item.savedMemories && item.savedMemories.length > 0 && (
+                <TouchableOpacity
+                  onPress={onOpenMemory}
+                  activeOpacity={0.75}
+                  style={[
+                    styles.memorySavedChip,
+                    { backgroundColor: c.surfaceLight, borderColor: c.border },
+                  ]}
+                >
+                  <Brain size={12} color={c.accent} />
+                  <Text
+                    style={[styles.memorySavedText, { color: c.textSecondary }]}
+                    numberOfLines={1}
+                  >
+                    Memory saved · {item.savedMemories[0]}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </View>
@@ -305,6 +332,7 @@ const MessageRow = React.memo(
     prev.item.isLoading === next.item.isLoading &&
     prev.item.isStreaming === next.item.isStreaming &&
     prev.item.durationMs === next.item.durationMs &&
+    prev.item.savedMemories?.length === next.item.savedMemories?.length &&
     prev.thinkingStatus === next.thinkingStatus &&
     prev.canRegenerate === next.canRegenerate &&
     prev.c === next.c
@@ -492,7 +520,11 @@ export default function ChatScreen() {
       const flushChunk = () => {
         flushTimerRef.current = null;
         if (!streamedContentRef.current) return;
-        updateMessage(sessionId, aiMsgId, streamedContentRef.current, {
+        const { cleanText } = stripAndExtractMemoryTags(streamedContentRef.current, {
+          isStreaming: true,
+        });
+        if (!cleanText) return;
+        updateMessage(sessionId, aiMsgId, cleanText, {
           isLoading: false,
           isStreaming: true,
         });
@@ -504,21 +536,41 @@ export default function ChatScreen() {
       try {
         abortControllerRef.current = new AbortController();
 
+        const allSessions = useChatStore.getState().sessions;
         const sessionMessages =
-          useChatStore.getState().sessions.find((s) => s.id === sessionId)?.messages ?? [];
+          allSessions.find((s) => s.id === sessionId)?.messages ?? [];
         const history: AIMessage[] = sessionMessages
           .filter((m) => m.content && !m.isLoading && m.id !== aiMsgId)
           .slice(-24)
           .map((m) => ({ role: m.role, content: m.content }));
+
+        const memoryState = useMemoryStore.getState();
+        const savedNotes: string[] = [];
+
+        // Zero-latency local extraction from user message (only on fresh sends)
+        if (!replaceAiId && memoryState.memoryEnabled && memoryState.autoLearnEnabled) {
+          const userCandidates = extractMemoriesFromUserMessage(promptText);
+          for (const candidate of userCandidates) {
+            const added = memoryState.addMemory(candidate.content, candidate.category, 'auto');
+            if (added) savedNotes.push(added.content);
+          }
+        }
+
+        const latestMemoryState = useMemoryStore.getState();
+        const recentTopics = buildRecentTopicsSummary(allSessions, sessionId);
 
         const systemPrompt = buildAvenSystemPrompt({
           enabled: avenPersonaEnabled,
           tone: avenTone,
           userName: user?.name,
           customInstructions,
+          memoryEnabled: latestMemoryState.memoryEnabled,
+          autoLearnEnabled: latestMemoryState.autoLearnEnabled,
+          memories: latestMemoryState.memories,
+          recentTopics,
         });
 
-        const finalText = await AIService.streamMessage({
+        const finalRaw = await AIService.streamMessage({
           messages: history,
           model,
           geminiApiKey,
@@ -537,7 +589,6 @@ export default function ChatScreen() {
             const isFirstChunk = streamedContentRef.current.length === 0;
             streamedContentRef.current = accumulated;
             if (isFirstChunk) {
-              // Render first token immediately for instant feedback
               clearFlushTimer();
               flushChunk();
             } else if (!flushTimerRef.current) {
@@ -547,10 +598,25 @@ export default function ChatScreen() {
         });
 
         clearFlushTimer();
-        updateMessage(sessionId, aiMsgId, finalText || streamedContentRef.current, {
+        const { cleanText, extracted } = stripAndExtractMemoryTags(
+          finalRaw || streamedContentRef.current
+        );
+
+        // Save any durable memories emitted by the model across chats & models
+        if (latestMemoryState.memoryEnabled && latestMemoryState.autoLearnEnabled) {
+          for (const candidate of extracted) {
+            const added = useMemoryStore
+              .getState()
+              .addMemory(candidate.content, candidate.category, 'auto');
+            if (added) savedNotes.push(added.content);
+          }
+        }
+
+        updateMessage(sessionId, aiMsgId, cleanText, {
           isLoading: false,
           isStreaming: false,
           durationMs: Date.now() - startedAt,
+          savedMemories: savedNotes.length > 0 ? savedNotes : undefined,
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
@@ -692,6 +758,10 @@ export default function ChatScreen() {
 
   const lastMessageId = messages[messages.length - 1]?.id;
 
+  const handleOpenMemory = useCallback(() => {
+    router.push('/(main)/memory');
+  }, [router]);
+
   const renderMessage = useCallback(
     ({ item }: { item: Message }) => (
       <MessageRow
@@ -699,11 +769,12 @@ export default function ChatScreen() {
         c={c}
         onDelete={handleDeleteMessage}
         onRegenerate={handleRegenerate}
+        onOpenMemory={handleOpenMemory}
         thinkingStatus={item.isLoading ? thinkingStatus : undefined}
         canRegenerate={!loading && item.role === 'assistant' && item.id === lastMessageId}
       />
     ),
-    [c, handleDeleteMessage, handleRegenerate, loading, lastMessageId, thinkingStatus]
+    [c, handleDeleteMessage, handleRegenerate, handleOpenMemory, loading, lastMessageId, thinkingStatus]
   );
 
   const canSend = input.trim().length > 0;
@@ -754,21 +825,9 @@ export default function ChatScreen() {
                 </TouchableOpacity>
               )}
 
-              {/* Aven Agent Hero */}
+              {/* Aven Hero */}
               <View style={styles.orbContainer}>
-                <AvenAvatar size={96} status="online" showHalo showStatusDot />
-              </View>
-
-              <View
-                style={[
-                  styles.agentStatusChip,
-                  { backgroundColor: c.accentGlow, borderColor: c.accent + '40' },
-                ]}
-              >
-                <View style={[styles.agentStatusDot, { backgroundColor: c.accent }]} />
-                <Text style={[styles.agentStatusText, { color: c.accent }]}>
-                  AVEN READY · {activeModel?.shortName?.toUpperCase() ?? 'GEMINI'}
-                </Text>
+                <AvenAvatar size={92} status="online" showHalo />
               </View>
 
               {/* Greeting */}
@@ -776,7 +835,7 @@ export default function ChatScreen() {
                 Hey {firstName}, I&apos;m Aven
               </Text>
               <Text style={[styles.emptySubtitle, { color: c.textSecondary }]}>
-                What are we building today? · {activeModel?.contextWindow ?? '1M'} context
+                What can I help you with?
               </Text>
 
               {/* Agentic Task Grid */}
@@ -953,31 +1012,11 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   orbContainer: {
-    width: 118,
-    height: 118,
+    width: 112,
+    height: 112,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
-  },
-  agentStatusChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 4.5,
-    borderRadius: 999,
-    borderWidth: 1,
-    marginBottom: 12,
-  },
-  agentStatusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  agentStatusText: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 0.9,
+    marginBottom: 18,
   },
   emptyTitle: {
     fontSize: 28,
@@ -1119,6 +1158,23 @@ const styles = StyleSheet.create({
   streamPulseDot: {
     flex: 1,
     borderRadius: 5,
+  },
+  memorySavedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: '92%',
+  },
+  memorySavedText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   aiActions: {
     flexDirection: 'row',

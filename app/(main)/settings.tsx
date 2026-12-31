@@ -10,34 +10,33 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useHeaderHeight } from '@react-navigation/elements';
+import { useRouter } from 'expo-router';
 import {
+  Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   ClipboardPaste,
   Cpu,
-  Database,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Moon,
-  Palette,
   Pencil,
-  ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
   Upload,
   X,
-  Zap,
 } from 'lucide-react-native';
 import {
-  AIModel,
-  getModelsByProvider,
+  getModelById,
   ModelProvider,
   PROVIDER_META,
   PROVIDERS,
@@ -46,6 +45,7 @@ import { AVEN_TONES } from '@/src/config/persona';
 import { ChatBackupService } from '@/src/services/ChatBackupService';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore } from '@/src/store/useChatStore';
+import { useMemoryStore } from '@/src/store/useMemoryStore';
 import {
   getApiKeyForProvider,
   ThemeMode,
@@ -54,23 +54,10 @@ import {
 import { useTheme } from '@/src/theme/useTheme';
 import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
+import { ModelPickerModal } from '@/src/components/ModelPickerModal';
 import { TopBarFade } from '@/src/components/TopBarFade';
 
 type BackupNotice = { type: 'success' | 'error'; text: string } | null;
-
-function getModelGradient(m: AIModel): [string, string] {
-  if (m.accentType === 'helium') return ['#00D4FF', '#B84DFF'];
-  if (m.accentType === 'hydrogen') return ['#34D399', '#5B7CFA'];
-  if (m.accentType === 'tokenharbor') return ['#38BDF8', '#5B7CFA'];
-  return ['#76B900', '#00D4FF'];
-}
-
-function ModelIcon({ m }: { m: AIModel }) {
-  if (m.accentType === 'helium') return <Sparkles size={16} color="#FFFFFF" />;
-  if (m.id.includes('vl')) return <Eye size={16} color="#FFFFFF" />;
-  if (m.accentType === 'nvidia') return <Cpu size={16} color="#FFFFFF" />;
-  return <Zap size={16} color="#FFFFFF" />;
-}
 
 export default function SettingsScreen() {
   const {
@@ -89,13 +76,19 @@ export default function SettingsScreen() {
     customInstructions,
     setCustomInstructions,
   } = useSettingsStore();
+  const router = useRouter();
   const user = useAuthStore((s) => s.user);
   const updateName = useAuthStore((s) => s.updateName);
   const sessions = useChatStore((s) => s.sessions);
   const importSessions = useChatStore((s) => s.importSessions);
+  const memories = useMemoryStore((s) => s.memories);
+  const memoryEnabled = useMemoryStore((s) => s.memoryEnabled);
+  const importMemories = useMemoryStore((s) => s.importMemories);
   const c = useTheme();
   const headerHeight = useHeaderHeight();
 
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [expandedKey, setExpandedKey] = useState<ModelProvider | null>(null);
   const [revealedKeys, setRevealedKeys] = useState<Record<ModelProvider, boolean>>({
     gemini: false,
     tokenharbor: false,
@@ -106,7 +99,7 @@ export default function SettingsScreen() {
   const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNotice>(null);
 
-  const modelGroups = useMemo(() => getModelsByProvider(), []);
+  const activeModel = getModelById(model);
   const keys = { geminiApiKey, tokenHarborApiKey, nvidiaApiKey };
   const totalMessages = useMemo(
     () => sessions.reduce((acc, s) => acc + s.messages.length, 0),
@@ -118,21 +111,12 @@ export default function SettingsScreen() {
     setTheme(next);
   };
 
-  const handleModelSelect = (modelId: string) => {
-    Haptics.selectionAsync().catch(() => {});
-    setModel(modelId);
-  };
-
   const handlePasteKey = async (provider: ModelProvider) => {
     const text = await Clipboard.getStringAsync();
     if (text.trim()) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setProviderApiKey(provider, text.trim());
     }
-  };
-
-  const toggleReveal = (provider: ModelProvider) => {
-    setRevealedKeys((prev) => ({ ...prev, [provider]: !prev[provider] }));
   };
 
   const handleStartEditName = () => {
@@ -156,11 +140,11 @@ export default function SettingsScreen() {
     setBackupNotice(null);
     setBackupBusy('export');
     try {
-      const result = await ChatBackupService.exportChats(sessions);
+      const result = await ChatBackupService.exportChats(sessions, memories);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setBackupNotice({
         type: 'success',
-        text: `Exported ${result.count} chat${result.count === 1 ? '' : 's'} (${result.filename}).`,
+        text: `Exported ${result.count} chat${result.count === 1 ? '' : 's'} & ${result.memoryCount} memor${result.memoryCount === 1 ? 'y' : 'ies'}`,
       });
     } catch (error: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -178,20 +162,23 @@ export default function SettingsScreen() {
     setBackupNotice(null);
     setBackupBusy('import');
     try {
-      const incoming = await ChatBackupService.pickAndParseBackup();
-      if (!incoming) {
+      const parsed = await ChatBackupService.pickAndParseBackup();
+      if (!parsed) {
         setBackupBusy(null);
         return;
       }
-      const summary = importSessions(incoming);
+      const summary = importSessions(parsed.sessions);
+      const memSummary =
+        parsed.memories.length > 0 ? importMemories(parsed.memories) : { added: 0, skipped: 0 };
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       const parts: string[] = [];
-      if (summary.added > 0) parts.push(`${summary.added} added`);
+      if (summary.added > 0) parts.push(`${summary.added} chats added`);
       if (summary.updated > 0) parts.push(`${summary.updated} updated`);
-      if (summary.skipped > 0) parts.push(`${summary.skipped} unchanged`);
+      if (memSummary.added > 0) parts.push(`${memSummary.added} memories`);
+      if (parts.length === 0 && summary.skipped > 0) parts.push(`${summary.skipped} unchanged`);
       setBackupNotice({
         type: 'success',
-        text: `Import complete: ${parts.join(', ') || 'no changes'}.`,
+        text: parts.length ? `Imported: ${parts.join(', ')}` : 'Already up to date',
       });
     } catch (error: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -209,18 +196,19 @@ export default function SettingsScreen() {
       <GeminiBackdrop intensity="subtle" />
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingTop: headerHeight + 12 }]}
+        contentContainerStyle={[styles.content, { paddingTop: headerHeight + 14 }]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* Profile Summary */}
+        {/* Profile Header */}
         <View
           style={[
-            styles.profileCard,
+            styles.groupCard,
+            styles.profileRow,
             { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
-          <AvenAvatar size={48} status="online" showStatusDot />
+          <AvenAvatar size={48} status="online" />
           {editingName ? (
             <View style={styles.editNameRow}>
               <TextInput
@@ -243,30 +231,30 @@ export default function SettingsScreen() {
               />
               <TouchableOpacity
                 onPress={handleSaveName}
-                style={[styles.editActionBtn, { backgroundColor: c.primaryGlow }]}
+                style={[styles.iconPill, { backgroundColor: c.primaryGlow }]}
               >
                 <Check size={16} color={c.primary} strokeWidth={2.5} />
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setEditingName(false)}
-                style={[styles.editActionBtn, { backgroundColor: c.surfaceLight }]}
+                style={[styles.iconPill, { backgroundColor: c.surfaceLight }]}
               >
                 <X size={16} color={c.textSecondary} />
               </TouchableOpacity>
             </View>
           ) : (
             <>
-              <View style={styles.profileInfo}>
+              <View style={styles.profileMeta}>
                 <Text style={[styles.profileName, { color: c.text }]}>
                   {user?.name ?? 'Guest'}
                 </Text>
-                <Text style={[styles.profileSub, { color: c.textSecondary }]}>
-                  {user?.isGuest ? 'Guest · Local Aven profile' : 'Local Aven profile'}
+                <Text style={[styles.profileSub, { color: c.textMuted }]}>
+                  {user?.isGuest ? 'Guest' : 'Local profile'}
                 </Text>
               </View>
               <TouchableOpacity
                 onPress={handleStartEditName}
-                style={[styles.editTriggerBtn, { backgroundColor: c.surfaceLight }]}
+                style={[styles.iconPill, { backgroundColor: c.surfaceLight }]}
                 activeOpacity={0.75}
               >
                 <Pencil size={14} color={c.textSecondary} />
@@ -275,68 +263,113 @@ export default function SettingsScreen() {
           )}
         </View>
 
-        {/* Appearance */}
-        <View style={styles.sectionHeader}>
-          <Palette size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>Appearance</Text>
-        </View>
+        {/* General */}
+        <Text style={[styles.sectionLabel, { color: c.textMuted }]}>General</Text>
         <View
           style={[
-            styles.segmentCard,
+            styles.groupCard,
             { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
-          {(['dark', 'light'] as ThemeMode[]).map((mode) => {
-            const active = theme === mode;
-            const Icon = mode === 'dark' ? Moon : Sun;
-            return (
-              <TouchableOpacity
-                key={mode}
-                onPress={() => handleThemeSelect(mode)}
-                activeOpacity={0.8}
-                style={[
-                  styles.segmentBtn,
-                  active && {
-                    backgroundColor: c.primaryGlow,
-                    borderColor: c.primary + '55',
-                    borderWidth: 1,
-                  },
-                ]}
-              >
-                <Icon size={17} color={active ? c.primary : c.textSecondary} />
-                <Text
-                  style={[
-                    styles.segmentLabel,
-                    { color: active ? c.text : c.textSecondary },
-                  ]}
-                >
-                  {mode === 'dark' ? 'Cosmic Dark' : 'Pearl Light'}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+          {/* Appearance Row */}
+          <View
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              {theme === 'dark' ? (
+                <Moon size={16} color={c.textSecondary} />
+              ) : (
+                <Sun size={16} color={c.textSecondary} />
+              )}
+            </View>
+            <Text style={[styles.rowTitle, { color: c.text }]}>Theme</Text>
+            <View style={[styles.themeSwitch, { backgroundColor: c.surfaceLight }]}>
+              {(['dark', 'light'] as ThemeMode[]).map((mode) => {
+                const active = theme === mode;
+                return (
+                  <TouchableOpacity
+                    key={mode}
+                    onPress={() => handleThemeSelect(mode)}
+                    activeOpacity={0.8}
+                    style={[
+                      styles.themeOption,
+                      active && { backgroundColor: c.bgElevated },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.themeOptionText,
+                        { color: active ? c.text : c.textMuted },
+                      ]}
+                    >
+                      {mode === 'dark' ? 'Dark' : 'Light'}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
 
-        {/* Aven Persona */}
-        <View style={styles.sectionHeader}>
-          <Sparkles size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>
-            Aven Persona
-          </Text>
-        </View>
-        <View
-          style={[
-            styles.personaCard,
-            { backgroundColor: c.surface, borderColor: c.border },
-          ]}
-        >
-          <View style={styles.personaToggleRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.personaTitle, { color: c.text }]}>
-                Friendly Companion Mode
+          {/* Active Model Row */}
+          <TouchableOpacity
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setPickerOpen(true);
+            }}
+            activeOpacity={0.72}
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              <Cpu size={16} color={c.textSecondary} />
+            </View>
+            <Text style={[styles.rowTitle, { color: c.text }]}>Model</Text>
+            <View style={styles.rowRight}>
+              <Text style={[styles.rowValue, { color: c.textSecondary }]} numberOfLines={1}>
+                {activeModel?.name ?? model}
               </Text>
-              <Text style={[styles.personaSub, { color: c.textSecondary }]}>
-                Every model introduces itself as Aven and replies in your chosen style.
+              <ChevronRight size={15} color={c.textMuted} />
+            </View>
+          </TouchableOpacity>
+
+          {/* Memory Row */}
+          <TouchableOpacity
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push('/(main)/memory');
+            }}
+            activeOpacity={0.72}
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              <Brain size={16} color={c.textSecondary} />
+            </View>
+            <Text style={[styles.rowTitle, { color: c.text }]}>Memory</Text>
+            <View style={styles.rowRight}>
+              <Text style={[styles.rowValue, { color: c.textSecondary }]} numberOfLines={1}>
+                {memoryEnabled ? `${memories.length} saved` : 'Off'}
+              </Text>
+              <ChevronRight size={15} color={c.textMuted} />
+            </View>
+          </TouchableOpacity>
+
+          {/* Companion Mode Row */}
+          <View style={styles.row}>
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              <Sparkles size={16} color={c.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: c.text }]}>Aven persona</Text>
+              <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
+                Reply as Aven in friendly style
               </Text>
             </View>
             <Switch
@@ -349,10 +382,23 @@ export default function SettingsScreen() {
               thumbColor="#FFFFFF"
             />
           </View>
+        </View>
 
+        {/* Style & Instructions */}
+        <Text style={[styles.sectionLabel, { color: c.textMuted }]}>
+          Personalization
+        </Text>
+        <View
+          style={[
+            styles.groupCard,
+            styles.padCard,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
           {avenPersonaEnabled && (
-            <>
-              <View style={styles.toneGrid}>
+            <View style={styles.toneWrap}>
+              <Text style={[styles.fieldLabel, { color: c.textSecondary }]}>Tone</Text>
+              <View style={[styles.toneBar, { backgroundColor: c.surfaceLight }]}>
                 {AVEN_TONES.map((tone) => {
                   const active = avenTone === tone.id;
                   return (
@@ -362,50 +408,42 @@ export default function SettingsScreen() {
                         Haptics.selectionAsync().catch(() => {});
                         setAvenTone(tone.id);
                       }}
-                      activeOpacity={0.78}
+                      activeOpacity={0.8}
                       style={[
-                        styles.toneChip,
-                        {
-                          backgroundColor: active ? c.primaryGlow : c.surfaceLight,
-                          borderColor: active ? c.primary + '66' : c.border,
-                        },
+                        styles.toneSegment,
+                        active && { backgroundColor: c.bgElevated },
                       ]}
                     >
                       <Text
                         style={[
-                          styles.toneLabel,
-                          { color: active ? c.text : c.textSecondary },
+                          styles.toneSegmentText,
+                          { color: active ? c.text : c.textMuted },
                         ]}
-                      >
-                        {tone.label}
-                      </Text>
-                      <Text
-                        style={[styles.toneDesc, { color: c.textMuted }]}
                         numberOfLines={1}
                       >
-                        {tone.description}
+                        {tone.label}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-            </>
+            </View>
           )}
 
-          <View style={styles.customInstrWrap}>
-            <Text style={[styles.customInstrLabel, { color: c.textSecondary }]}>
-              Custom instructions (optional)
+          <View style={styles.instrWrap}>
+            <Text style={[styles.fieldLabel, { color: c.textSecondary }]}>
+              Custom instructions
             </Text>
             <TextInput
               style={[
-                styles.customInstrInput,
+                styles.instrInput,
                 {
                   backgroundColor: c.inputBg,
                   color: c.text,
-                  borderColor: c.borderStrong,
+                  borderColor: c.border,
                 },
               ]}
-              placeholder="e.g., Prefer TypeScript examples, explain simply…"
+              placeholder="Optional guidance for Aven…"
               placeholderTextColor={c.textMuted}
               value={customInstructions}
               onChangeText={setCustomInstructions}
@@ -416,340 +454,227 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* Models by Provider */}
-        <View style={styles.sectionHeader}>
-          <Cpu size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>AI Models</Text>
-        </View>
-        <View style={styles.groupsStack}>
-          {modelGroups.map(({ provider, models }) => (
-            <View key={provider.id} style={styles.providerGroup}>
-              <View style={styles.providerGroupHeader}>
-                <Text style={[styles.providerGroupTitle, { color: c.text }]}>
-                  {provider.label}
-                </Text>
-                <Text style={[styles.providerGroupSub, { color: c.textMuted }]}>
-                  {provider.subtitle}
-                </Text>
-              </View>
-
-              <View style={styles.modelsStack}>
-                {models.map((m) => {
-                  const isActive = model === m.id;
-                  const gradColors = getModelGradient(m);
-                  const badgeColor = PROVIDER_META[m.provider].badgeColor;
-
-                  const inner = (
-                    <View style={styles.modelRow}>
-                      <LinearGradient
-                        colors={gradColors}
-                        start={{ x: 0, y: 0 }}
-                        end={{ x: 1, y: 1 }}
-                        style={styles.modelIconBox}
-                      >
-                        <ModelIcon m={m} />
-                      </LinearGradient>
-
-                      <View style={styles.modelMeta}>
-                        <View style={styles.modelNameRow}>
-                          <Text
-                            style={[styles.modelName, { color: c.text }]}
-                            numberOfLines={1}
-                          >
-                            {m.name}
-                          </Text>
-                          <View
-                            style={[
-                              styles.badgePill,
-                              { backgroundColor: badgeColor + '22' },
-                            ]}
-                          >
-                            <Text style={[styles.badgeText, { color: badgeColor }]}>
-                              {m.badge}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text
-                          style={[styles.modelTagline, { color: c.textSecondary }]}
-                          numberOfLines={1}
-                        >
-                          {m.tagline}
-                        </Text>
-                      </View>
-
-                      <View
-                        style={[
-                          styles.radioCircle,
-                          isActive
-                            ? { backgroundColor: c.primary, borderColor: c.primary }
-                            : { borderColor: c.borderStrong },
-                        ]}
-                      >
-                        {isActive && <Check size={13} color="#FFFFFF" strokeWidth={3} />}
-                      </View>
-                    </View>
-                  );
-
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      onPress={() => handleModelSelect(m.id)}
-                      activeOpacity={0.82}
-                    >
-                      {isActive ? (
-                        <LinearGradient
-                          colors={gradColors}
-                          start={{ x: 0, y: 0 }}
-                          end={{ x: 1, y: 1 }}
-                          style={styles.activeModelBorder}
-                        >
-                          <View style={[styles.modelCard, { backgroundColor: c.surface }]}>
-                            {inner}
-                          </View>
-                        </LinearGradient>
-                      ) : (
-                        <View
-                          style={[
-                            styles.modelCard,
-                            styles.inactiveModelCard,
-                            { backgroundColor: c.surface, borderColor: c.border },
-                          ]}
-                        >
-                          {inner}
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-          ))}
-        </View>
-
-        {/* API Keys */}
-        <View style={styles.sectionHeader}>
-          <KeyRound size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>API Keys</Text>
-        </View>
-        <View style={styles.keysStack}>
-          {PROVIDERS.map((providerId) => {
+        {/* API Keys (Clean Accordion) */}
+        <Text style={[styles.sectionLabel, { color: c.textMuted }]}>API Keys</Text>
+        <View
+          style={[
+            styles.groupCard,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          {PROVIDERS.map((providerId, idx) => {
             const meta = PROVIDER_META[providerId];
             const value = getApiKeyForProvider(keys, providerId);
             const hasKey = value.trim().length > 0;
+            const isExpanded = expandedKey === providerId;
             const revealed = revealedKeys[providerId];
+            const isLast = idx === PROVIDERS.length - 1;
 
             return (
               <View
                 key={providerId}
-                style={[
-                  styles.apiCard,
-                  { backgroundColor: c.surface, borderColor: c.border },
-                ]}
+                style={
+                  !isLast
+                    ? {
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: c.border,
+                      }
+                    : undefined
+                }
               >
-                <View style={styles.apiCardTop}>
-                  <View style={styles.apiStatusRow}>
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setExpandedKey(isExpanded ? null : providerId);
+                  }}
+                  activeOpacity={0.72}
+                  style={styles.row}
+                >
+                  <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+                    <KeyRound size={15} color={c.textSecondary} />
+                  </View>
+                  <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
+                    {meta.label}
+                  </Text>
+                  <View style={styles.keyStatusWrap}>
                     <View
                       style={[
                         styles.statusDot,
                         { backgroundColor: hasKey ? c.success : '#F59E0B' },
                       ]}
                     />
-                    <Text style={[styles.apiCardTitle, { color: c.text }]}>
-                      {meta.keyLabel}
+                    <Text style={[styles.keyStatusText, { color: c.textMuted }]}>
+                      {hasKey ? 'Saved' : 'Add'}
                     </Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => Linking.openURL(meta.keyUrl).catch(() => {})}
-                    style={styles.getKeyLink}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[styles.getKeyText, { color: meta.badgeColor }]}>
-                      {meta.keyUrlLabel}
-                    </Text>
-                    <ExternalLink size={12} color={meta.badgeColor} />
-                  </TouchableOpacity>
-                </View>
-
-                <View
-                  style={[
-                    styles.keyInputWrap,
-                    { backgroundColor: c.inputBg, borderColor: c.borderStrong },
-                  ]}
-                >
-                  <TextInput
-                    style={[styles.keyInput, { color: c.text }]}
-                    placeholder={meta.keyPlaceholder}
-                    placeholderTextColor={c.textMuted}
-                    value={value}
-                    onChangeText={(next) => setProviderApiKey(providerId, next)}
-                    secureTextEntry={!revealed}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                  <TouchableOpacity
-                    onPress={() => toggleReveal(providerId)}
-                    hitSlop={8}
-                    style={styles.keyActionIcon}
-                  >
-                    {revealed ? (
-                      <EyeOff size={17} color={c.textSecondary} />
+                    {isExpanded ? (
+                      <ChevronUp size={15} color={c.textMuted} />
                     ) : (
-                      <Eye size={17} color={c.textSecondary} />
+                      <ChevronDown size={15} color={c.textMuted} />
                     )}
-                  </TouchableOpacity>
-                </View>
+                  </View>
+                </TouchableOpacity>
 
-                <View style={styles.keyBtnsRow}>
-                  <TouchableOpacity
-                    style={[styles.keyHelperBtn, { backgroundColor: c.surfaceLight }]}
-                    onPress={() => handlePasteKey(providerId)}
-                    activeOpacity={0.75}
-                  >
-                    <ClipboardPaste size={13} color={c.text} />
-                    <Text style={[styles.keyHelperText, { color: c.text }]}>Paste</Text>
-                  </TouchableOpacity>
-
-                  {hasKey && (
-                    <TouchableOpacity
-                      style={[styles.keyHelperBtn, { backgroundColor: c.dangerGlow }]}
-                      onPress={() => setProviderApiKey(providerId, '')}
-                      activeOpacity={0.75}
+                {isExpanded && (
+                  <View style={styles.expandedKey}>
+                    <View
+                      style={[
+                        styles.keyInputWrap,
+                        { backgroundColor: c.inputBg, borderColor: c.borderStrong },
+                      ]}
                     >
-                      <Trash2 size={13} color={c.danger} />
-                      <Text style={[styles.keyHelperText, { color: c.danger }]}>Clear</Text>
-                    </TouchableOpacity>
-                  )}
+                      <TextInput
+                        style={[styles.keyInput, { color: c.text }]}
+                        placeholder={meta.keyPlaceholder}
+                        placeholderTextColor={c.textMuted}
+                        value={value}
+                        onChangeText={(next) => setProviderApiKey(providerId, next)}
+                        secureTextEntry={!revealed}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <TouchableOpacity
+                        onPress={() =>
+                          setRevealedKeys((prev) => ({
+                            ...prev,
+                            [providerId]: !prev[providerId],
+                          }))
+                        }
+                        hitSlop={8}
+                      >
+                        {revealed ? (
+                          <EyeOff size={16} color={c.textSecondary} />
+                        ) : (
+                          <Eye size={16} color={c.textSecondary} />
+                        )}
+                      </TouchableOpacity>
+                    </View>
 
-                  <Text style={[styles.savedHint, { color: c.textMuted }]}>
-                    {hasKey ? 'Saved locally' : 'Not configured'}
-                  </Text>
-                </View>
+                    <View style={styles.keyActionsRow}>
+                      <TouchableOpacity
+                        style={[styles.smallBtn, { backgroundColor: c.surfaceLight }]}
+                        onPress={() => handlePasteKey(providerId)}
+                        activeOpacity={0.75}
+                      >
+                        <ClipboardPaste size={13} color={c.text} />
+                        <Text style={[styles.smallBtnText, { color: c.text }]}>Paste</Text>
+                      </TouchableOpacity>
+
+                      {hasKey && (
+                        <TouchableOpacity
+                          style={[styles.smallBtn, { backgroundColor: c.dangerGlow }]}
+                          onPress={() => setProviderApiKey(providerId, '')}
+                          activeOpacity={0.75}
+                        >
+                          <Trash2 size={13} color={c.danger} />
+                          <Text style={[styles.smallBtnText, { color: c.danger }]}>
+                            Clear
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+
+                      <TouchableOpacity
+                        onPress={() => Linking.openURL(meta.keyUrl).catch(() => {})}
+                        style={styles.providerLink}
+                        activeOpacity={0.7}
+                      >
+                        <Text style={[styles.providerLinkText, { color: c.accent }]}>
+                          Get key
+                        </Text>
+                        <ExternalLink size={12} color={c.accent} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
               </View>
             );
           })}
         </View>
 
-        {/* Data & Backup */}
-        <View style={styles.sectionHeader}>
-          <Database size={15} color={c.accent} />
-          <Text style={[styles.sectionTitle, { color: c.textSecondary }]}>
-            Chats Backup
-          </Text>
-        </View>
+        {/* Data */}
+        <Text style={[styles.sectionLabel, { color: c.textMuted }]}>Data</Text>
         <View
           style={[
-            styles.backupCard,
+            styles.groupCard,
+            styles.padCard,
             { backgroundColor: c.surface, borderColor: c.border },
           ]}
         >
-          <View style={styles.backupHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.backupTitle, { color: c.text }]}>
-                Import &amp; Export
-              </Text>
-              <Text style={[styles.backupSub, { color: c.textSecondary }]}>
-                Save or restore conversations as a local JSON file. Imports merge cleanly without wiping existing chats.
-              </Text>
-            </View>
-            <View style={[styles.statsPill, { backgroundColor: c.surfaceLight }]}>
-              <Text style={[styles.statsText, { color: c.accent }]}>
-                {sessions.length}
-              </Text>
-              <Text style={[styles.statsLabel, { color: c.textMuted }]}>
-                {sessions.length === 1 ? 'chat' : 'chats'}
-              </Text>
-            </View>
+          <View style={styles.backupTop}>
+            <Text style={[styles.rowTitle, { color: c.text }]}>Chat backup</Text>
+            <Text style={[styles.backupCount, { color: c.textMuted }]}>
+              {sessions.length} chats · {memories.length} mems · {totalMessages} msgs
+            </Text>
           </View>
 
-          <Text style={[styles.backupMeta, { color: c.textMuted }]}>
-            {totalMessages} total message{totalMessages === 1 ? '' : 's'} stored locally
-          </Text>
-
-          <View style={styles.backupActions}>
+          <View style={styles.backupRow}>
             <TouchableOpacity
               style={[
                 styles.backupBtn,
                 {
-                  backgroundColor: c.accentGlow,
-                  borderColor: c.accent + '44',
+                  backgroundColor: c.surfaceLight,
+                  borderColor: c.border,
                   opacity: backupBusy ? 0.6 : 1,
                 },
               ]}
               onPress={handleExport}
               disabled={backupBusy !== null}
-              activeOpacity={0.78}
+              activeOpacity={0.75}
             >
               {backupBusy === 'export' ? (
-                <ActivityIndicator size="small" color={c.accent} />
+                <ActivityIndicator size="small" color={c.text} />
               ) : (
-                <Download size={16} color={c.accent} />
+                <Download size={15} color={c.text} />
               )}
-              <Text style={[styles.backupBtnText, { color: c.accent }]}>Export</Text>
+              <Text style={[styles.backupBtnText, { color: c.text }]}>Export</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[
                 styles.backupBtn,
                 {
-                  backgroundColor: c.primaryGlow,
-                  borderColor: c.primary + '44',
+                  backgroundColor: c.surfaceLight,
+                  borderColor: c.border,
                   opacity: backupBusy ? 0.6 : 1,
                 },
               ]}
               onPress={handleImport}
               disabled={backupBusy !== null}
-              activeOpacity={0.78}
+              activeOpacity={0.75}
             >
               {backupBusy === 'import' ? (
-                <ActivityIndicator size="small" color={c.primary} />
+                <ActivityIndicator size="small" color={c.text} />
               ) : (
-                <Upload size={16} color={c.primary} />
+                <Upload size={15} color={c.text} />
               )}
-              <Text style={[styles.backupBtnText, { color: c.primary }]}>Import</Text>
+              <Text style={[styles.backupBtnText, { color: c.text }]}>Import</Text>
             </TouchableOpacity>
           </View>
 
           {backupNotice && (
-            <View
+            <Text
               style={[
-                styles.noticeBox,
-                {
-                  backgroundColor:
-                    backupNotice.type === 'success'
-                      ? 'rgba(45, 212, 191, 0.12)'
-                      : c.dangerGlow,
-                },
+                styles.noticeText,
+                { color: backupNotice.type === 'success' ? c.success : c.danger },
               ]}
             >
-              <Text
-                style={[
-                  styles.noticeText,
-                  {
-                    color: backupNotice.type === 'success' ? c.success : c.danger,
-                  },
-                ]}
-              >
-                {backupNotice.text}
-              </Text>
-            </View>
+              {backupNotice.text}
+            </Text>
           )}
         </View>
 
-        {/* Privacy note */}
-        <View
-          style={[
-            styles.privacyCard,
-            { backgroundColor: c.surface, borderColor: c.border },
-          ]}
-        >
-          <ShieldCheck size={18} color={c.success} />
-          <Text style={[styles.privacyText, { color: c.textSecondary }]}>
-            Your API keys, profile name, and conversations are stored exclusively in an
-            isolated local SQLite database on this device.
-          </Text>
-        </View>
+        <Text style={[styles.footerNote, { color: c.textMuted }]}>
+          All data stays locally on your device · Aven v1.0
+        </Text>
       </ScrollView>
+
       <TopBarFade />
+
+      <ModelPickerModal
+        visible={pickerOpen}
+        selectedModel={model}
+        onSelect={setModel}
+        onClose={() => setPickerOpen(false)}
+      />
     </View>
   );
 }
@@ -757,22 +682,40 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   content: {
-    padding: 18,
-    paddingBottom: 44,
+    paddingHorizontal: 16,
+    paddingBottom: 40,
   },
 
-  profileCard: {
+  sectionLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+    marginTop: 22,
+    marginBottom: 8,
+    marginLeft: 10,
+  },
+
+  groupCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  padCard: {
+    padding: 15,
+    gap: 14,
+  },
+
+  profileRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 16,
+    padding: 14,
+    gap: 13,
   },
-  profileInfo: { flex: 1 },
-  profileName: { fontSize: 16, fontWeight: '700' },
-  profileSub: { fontSize: 12.5, marginTop: 2 },
-  editTriggerBtn: {
+  profileMeta: { flex: 1 },
+  profileName: { fontSize: 16.5, fontWeight: '700', letterSpacing: -0.2 },
+  profileSub: { fontSize: 12.5, marginTop: 1 },
+  iconPill: {
     width: 34,
     height: 34,
     borderRadius: 17,
@@ -794,274 +737,163 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
   },
-  editActionBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
+
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 12,
+  },
+  rowIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginTop: 26,
-    marginBottom: 10,
-    marginLeft: 6,
+  rowTitle: {
+    fontSize: 14.5,
+    fontWeight: '600',
   },
-  sectionTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
+  rowSubtitle: {
+    fontSize: 11.5,
+    marginTop: 1,
   },
-
-  segmentCard: {
-    flexDirection: 'row',
-    borderRadius: 18,
-    borderWidth: 1,
-    padding: 5,
-    gap: 6,
-  },
-  segmentBtn: {
+  rowRight: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    borderRadius: 13,
+    justifyContent: 'flex-end',
+    gap: 4,
   },
-  segmentLabel: { fontSize: 14, fontWeight: '600' },
-
-  personaCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 16,
-    gap: 14,
-  },
-  personaToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  personaTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  personaSub: {
-    fontSize: 12.5,
-    lineHeight: 17.5,
-    marginTop: 2,
-  },
-  toneGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  toneChip: {
-    width: '48.5%',
-    flexGrow: 1,
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 2,
-  },
-  toneLabel: {
+  rowValue: {
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '500',
+    flexShrink: 1,
   },
-  toneDesc: {
-    fontSize: 11,
+
+  themeSwitch: {
+    flexDirection: 'row',
+    borderRadius: 10,
+    padding: 3,
+    marginLeft: 'auto',
   },
-  customInstrWrap: {
-    gap: 6,
+  themeOption: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
   },
-  customInstrLabel: {
+  themeOptionText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+
+  toneWrap: { gap: 8 },
+  fieldLabel: {
     fontSize: 12,
     fontWeight: '600',
     marginLeft: 2,
   },
-  customInstrInput: {
-    borderRadius: 14,
+  toneBar: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 3,
+  },
+  toneSegment: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  toneSegmentText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  instrWrap: { gap: 6 },
+  instrInput: {
+    borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 13,
+    paddingHorizontal: 12,
     paddingVertical: 10,
-    minHeight: 72,
+    minHeight: 68,
     fontSize: 13.5,
     lineHeight: 19,
   },
 
-  groupsStack: { gap: 18 },
-  providerGroup: { gap: 8 },
-  providerGroupHeader: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    paddingHorizontal: 6,
-  },
-  providerGroupTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-  },
-  providerGroupSub: {
-    fontSize: 11.5,
-    fontWeight: '500',
-  },
-  modelsStack: { gap: 8 },
-  activeModelBorder: { borderRadius: 19, padding: 1.5 },
-  modelCard: { borderRadius: 17.5, paddingHorizontal: 14, paddingVertical: 12 },
-  inactiveModelCard: { borderWidth: 1, borderRadius: 19 },
-  modelRow: {
+  keyStatusWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-  },
-  modelIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modelMeta: { flex: 1, minWidth: 0 },
-  modelNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  modelName: { fontSize: 14.5, fontWeight: '700', flexShrink: 1 },
-  badgePill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  badgeText: { fontSize: 9.5, fontWeight: '800' },
-  modelTagline: { fontSize: 11.5, fontWeight: '500', marginTop: 2 },
-  radioCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  keysStack: { gap: 10 },
-  apiCard: {
-    borderRadius: 20,
-    borderWidth: 1,
-    padding: 14,
-    gap: 10,
-  },
-  apiCardTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  apiStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
+    gap: 6,
   },
   statusDot: {
-    width: 7,
-    height: 7,
+    width: 6.5,
+    height: 6.5,
     borderRadius: 3.5,
   },
-  apiCardTitle: { fontSize: 13.5, fontWeight: '700' },
-  getKeyLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
+  keyStatusText: {
+    fontSize: 12.5,
+    fontWeight: '500',
   },
-  getKeyText: {
-    fontSize: 12,
-    fontWeight: '700',
+  expandedKey: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+    gap: 10,
   },
   keyInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 12,
+    gap: 8,
   },
   keyInput: {
     flex: 1,
-    paddingVertical: 11,
-    fontSize: 14,
+    paddingVertical: 10.5,
+    fontSize: 13.5,
     fontFamily: 'monospace',
   },
-  keyActionIcon: { padding: 4 },
-  keyBtnsRow: {
+  keyActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  keyHelperBtn: {
+  smallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 5,
     paddingHorizontal: 11,
-    paddingVertical: 7.5,
-    borderRadius: 10,
+    paddingVertical: 7,
+    borderRadius: 9,
   },
-  keyHelperText: { fontSize: 12, fontWeight: '600' },
-  savedHint: {
-    fontSize: 11.5,
-    fontWeight: '500',
+  smallBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  providerLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     marginLeft: 'auto',
+    paddingVertical: 4,
+  },
+  providerLinkText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 
-  backupCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 16,
-    gap: 12,
-  },
-  backupHeader: {
+  backupTop: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  backupTitle: {
-    fontSize: 15.5,
-    fontWeight: '700',
-  },
-  backupSub: {
-    fontSize: 12.5,
-    lineHeight: 18,
-    marginTop: 3,
-  },
-  statsPill: {
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 14,
-    minWidth: 54,
+    justifyContent: 'space-between',
   },
-  statsText: {
-    fontSize: 17,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  statsLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
-  backupMeta: {
+  backupCount: {
     fontSize: 12,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
-  backupActions: {
+  backupRow: {
     flexDirection: 'row',
     gap: 10,
   },
@@ -1070,19 +902,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12.5,
-    borderRadius: 14,
+    gap: 7,
+    paddingVertical: 11,
+    borderRadius: 12,
     borderWidth: 1,
   },
   backupBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  noticeBox: {
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    fontSize: 13.5,
+    fontWeight: '600',
   },
   noticeText: {
     fontSize: 12.5,
@@ -1090,14 +917,9 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  privacyCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 20,
-    borderRadius: 18,
-    borderWidth: 1,
-    padding: 15,
+  footerNote: {
+    fontSize: 11.5,
+    textAlign: 'center',
+    marginTop: 22,
   },
-  privacyText: { flex: 1, fontSize: 12.5, lineHeight: 18.5 },
 });

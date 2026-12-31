@@ -11,6 +11,7 @@ export interface Message {
   isStreaming?: boolean;
   modelName?: string;
   durationMs?: number;
+  savedMemories?: string[];
 }
 
 export interface ChatSession {
@@ -36,7 +37,12 @@ interface ChatState {
     sessionId: string,
     messageId: string,
     content: string,
-    options?: { isLoading?: boolean; isStreaming?: boolean; durationMs?: number }
+    options?: {
+      isLoading?: boolean;
+      isStreaming?: boolean;
+      durationMs?: number;
+      savedMemories?: string[];
+    }
   ) => void;
   setMessageLoading: (sessionId: string, messageId: string, loading: boolean) => void;
   setMessageStreaming: (sessionId: string, messageId: string, streaming: boolean) => void;
@@ -95,6 +101,7 @@ export const useChatStore = create<ChatState>()(
                           isLoading: options?.isLoading ?? false,
                           isStreaming: options?.isStreaming ?? false,
                           durationMs: options?.durationMs ?? m.durationMs,
+                          savedMemories: options?.savedMemories ?? m.savedMemories,
                         }
                       : m
                   ),
