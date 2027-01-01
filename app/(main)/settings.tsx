@@ -47,7 +47,11 @@ import {
 } from '@/src/config/models';
 import { AVEN_TONES } from '@/src/config/persona';
 import { ChatBackupService } from '@/src/services/ChatBackupService';
-import { TINY_ASR_TOTAL_MB, TinyASRService } from '@/src/services/TinyASRService';
+import {
+  AccelerationMode,
+  TINY_ASR_TOTAL_MB,
+  TinyASRService,
+} from '@/src/services/TinyASRService';
 import {
   KITTEN_TTS_TOTAL_MB,
   KITTEN_VOICES,
@@ -88,6 +92,10 @@ export default function SettingsScreen() {
     setVoiceSpeechEnabled,
     kittenVoiceId,
     setKittenVoiceId,
+    voiceSpeed,
+    setVoiceSpeed,
+    voiceAcceleration,
+    setVoiceAcceleration,
   } = useSettingsStore();
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
@@ -241,6 +249,7 @@ export default function SettingsScreen() {
       await KittenTTSService.speak(`Hey, I'm Aven. Nice to chat with you!`, {
         speakerId: voiceId,
         tone: avenTone,
+        baseSpeed: voiceSpeed,
       });
     } catch (err: any) {
       Alert.alert(`Preview (${voiceName})`, err?.message ?? 'Could not play preview.');
@@ -622,9 +631,9 @@ export default function SettingsScreen() {
               <Mic size={16} color={c.textSecondary} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: c.text }]}>Speech model (input)</Text>
+              <Text style={[styles.rowTitle, { color: c.text }]}>Moonshine v2 (input)</Text>
               <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
-                Zipformer 20M · On-device · ~{TINY_ASR_TOTAL_MB} MB
+                On-device · Punctuated · ~{TINY_ASR_TOTAL_MB} MB
               </Text>
             </View>
             {asrBusy ? (
@@ -649,9 +658,9 @@ export default function SettingsScreen() {
               <Volume2 size={16} color={c.textSecondary} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: c.text }]}>KittenTTS (voice)</Text>
+              <Text style={[styles.rowTitle, { color: c.text }]}>KittenTTS Mini (voice)</Text>
               <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
-                On-device · ~{KITTEN_TTS_TOTAL_MB} MB
+                Full precision · ~{KITTEN_TTS_TOTAL_MB} MB
               </Text>
             </View>
             {ttsBusy ? (
@@ -662,6 +671,96 @@ export default function SettingsScreen() {
               </Text>
             )}
           </TouchableOpacity>
+
+          {/* Hardware Acceleration Row */}
+          <View
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: c.text }]}>Acceleration</Text>
+              <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
+                NNAPI uses NPU/GPU for speech input
+              </Text>
+            </View>
+            <View style={[styles.themeSwitch, { backgroundColor: c.surfaceLight }]}>
+              {(
+                [
+                  { id: 'auto', label: 'Auto NPU' },
+                  { id: 'cpu', label: 'CPU' },
+                ] as { id: AccelerationMode; label: string }[]
+              ).map((opt) => {
+                const active = voiceAcceleration === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setVoiceAcceleration(opt.id);
+                    }}
+                    activeOpacity={0.8}
+                    style={[
+                      styles.themeOption,
+                      active && { backgroundColor: c.bgElevated },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.themeOptionText,
+                        { color: active ? c.text : c.textMuted },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Voice Speed Row */}
+          <View
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>Speed</Text>
+            <View style={[styles.themeSwitch, { backgroundColor: c.surfaceLight }]}>
+              {[
+                { label: '1.0×', value: 1.0 },
+                { label: '1.2×', value: 1.22 },
+                { label: '1.35×', value: 1.35 },
+              ].map((opt) => {
+                const active = Math.abs(voiceSpeed - opt.value) < 0.05;
+                return (
+                  <TouchableOpacity
+                    key={opt.label}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setVoiceSpeed(opt.value);
+                    }}
+                    activeOpacity={0.8}
+                    style={[
+                      styles.themeOption,
+                      active && { backgroundColor: c.bgElevated },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.themeOptionText,
+                        { color: active ? c.text : c.textMuted },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
 
           <View style={styles.voicePickerWrap}>
             <Text style={[styles.fieldLabel, { color: c.textSecondary }]}>

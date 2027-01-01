@@ -1,38 +1,21 @@
 import { Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
-import { ASR } from '@siteed/sherpa-onnx.rn';
+import SherpaOnnx, { ASR } from '@siteed/sherpa-onnx.rn';
 
-// Native sherpa-onnx 2.0.4 (bundled in @siteed/sherpa-onnx.rn 3.1.3) supports
-// streaming Zipformer transducers natively, whereas Telegram's TinyASR pack
-// requires a newer sherpa-onnx build (PR #4641) and crashes on load in 2.0.4.
-const MODEL_BASE_URL =
-  'https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main';
+// Moonshine v2 Tiny EN (quantized, ~30 MB) — dramatically better accuracy,
+// punctuation, and capitalization than 2023 Zipformer 20M, and fast on-device.
+const MOONSHINE_ARCHIVE_URL =
+  'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2';
 
-export interface ASRFileSpec {
-  name: string;
-  approxBytes: number;
-  label: string;
-}
+export const TINY_ASR_TOTAL_BYTES = 29_900_000;
+export const TINY_ASR_TOTAL_MB = 30;
 
-export const TINY_ASR_FILES: readonly ASRFileSpec[] = [
-  { name: 'encoder-epoch-99-avg-1.int8.onnx', approxBytes: 42_850_000, label: 'encoder' },
-  { name: 'decoder-epoch-99-avg-1.int8.onnx', approxBytes: 540_000, label: 'decoder' },
-  { name: 'joiner-epoch-99-avg-1.int8.onnx', approxBytes: 260_000, label: 'joiner' },
-  { name: 'tokens.txt', approxBytes: 10_000, label: 'vocabulary' },
-] as const;
-
-export const TINY_ASR_TOTAL_BYTES = TINY_ASR_FILES.reduce(
-  (sum, f) => sum + f.approxBytes,
-  0
-);
-
-export const TINY_ASR_TOTAL_MB = Math.round(TINY_ASR_TOTAL_BYTES / 1_000_000);
+export type AccelerationMode = 'auto' | 'nnapi' | 'cpu';
 
 export interface TinyASRDownloadProgress {
   progress: number; // 0..1
-  fileIndex: number; // 1..4
-  totalFiles: number;
-  fileLabel: string;
+  stage: 'archive' | 'extract';
+  label: string;
 }
 
 const B64_CHARS =
@@ -40,7 +23,6 @@ const B64_CHARS =
 
 /**
  * Pure-JS base64 16-bit signed little-endian PCM decoder -> Float32Array [-1, 1].
- * Works on Hermes/Android/iOS/Web without requiring Node Buffer.
  */
 export function base64Pcm16ToFloat32(base64: string): Float32Array {
   const clean = base64.replace(/=+$/, '');
@@ -89,178 +71,236 @@ export function computeAudioLevel(samples: Float32Array): number {
   return Math.min(1, Math.max(0, (rms - 0.006) * 6.5));
 }
 
-function getModelDir(): Directory {
-  return new Directory(Paths.document, 'models', 'zipformer-stream-en-20m');
+function getRootDir(): Directory {
+  return new Directory(Paths.document, 'models', 'moonshine-v2-tiny-en');
 }
 
-function cleanupLegacyTinyAsrDir() {
+function findModelSubdir(root: Directory): Directory | null {
   try {
-    const legacy = new Directory(Paths.document, 'models', 'tinyasr-en');
-    if (legacy.exists) legacy.delete();
+    if (!root.exists) return null;
+    if (new File(root, 'encoder_model.ort').exists) return root;
+    for (const entry of root.list()) {
+      if (entry instanceof Directory && new File(entry, 'encoder_model.ort').exists) {
+        return entry;
+      }
+    }
   } catch {
-    // Best-effort cleanup of incompatible previous pack
+    return null;
+  }
+  return null;
+}
+
+function cleanupLegacyAsrDirs() {
+  for (const name of ['tinyasr-en', 'zipformer-stream-en-20m']) {
+    try {
+      const legacy = new Directory(Paths.document, 'models', name);
+      if (legacy.exists) legacy.delete();
+    } catch {
+      // Best-effort cleanup
+    }
   }
 }
 
 export class TinyASRService {
   private static initialized = false;
   private static initPromise: Promise<void> | null = null;
-  private static streamActive = false;
+  private static activeProvider: 'nnapi' | 'cpu' | null = null;
+  private static configuredAcceleration: AccelerationMode = 'auto';
 
   static isSupported(): boolean {
     return Platform.OS === 'android' || Platform.OS === 'ios';
   }
 
+  static getActiveProvider(): 'nnapi' | 'cpu' | null {
+    return this.activeProvider;
+  }
+
   static isModelDownloaded(): boolean {
     if (!this.isSupported()) return false;
-    try {
-      const dir = getModelDir();
-      if (!dir.exists) return false;
-      return TINY_ASR_FILES.every((spec) => {
-        const file = new File(dir, spec.name);
-        return file.exists && (file.size ?? 0) > 512;
-      });
-    } catch {
-      return false;
-    }
+    const modelDir = findModelSubdir(getRootDir());
+    if (!modelDir) return false;
+    const required = ['encoder_model.ort', 'decoder_model_merged.ort', 'tokens.txt'];
+    return required.every((name) => {
+      const f = new File(modelDir, name);
+      return f.exists && (f.size ?? 0) > 512;
+    });
   }
 
   static async downloadModel(
     onProgress?: (info: TinyASRDownloadProgress) => void
   ): Promise<void> {
     if (!this.isSupported()) {
-      throw new Error('On-device Voice STT is supported on Android and iOS.');
+      throw new Error('On-device speech recognition is supported on Android and iOS.');
     }
 
-    cleanupLegacyTinyAsrDir();
+    cleanupLegacyAsrDirs();
 
-    const dir = getModelDir();
-    dir.create({ intermediates: true, idempotent: true });
+    const root = getRootDir();
+    root.create({ intermediates: true, idempotent: true });
 
-    let completedBytes = 0;
-    for (let idx = 0; idx < TINY_ASR_FILES.length; idx++) {
-      const spec = TINY_ASR_FILES[idx]!;
-      const destination = new File(dir, spec.name);
+    const archiveFile = new File(Paths.cache, 'moonshine-tiny-en-v2.tar.bz2');
 
-      onProgress?.({
-        progress: completedBytes / TINY_ASR_TOTAL_BYTES,
-        fileIndex: idx + 1,
-        totalFiles: TINY_ASR_FILES.length,
-        fileLabel: spec.label,
-      });
+    onProgress?.({
+      progress: 0.08,
+      stage: 'archive',
+      label: 'Downloading Moonshine v2…',
+    });
 
-      const url = `${MODEL_BASE_URL}/${spec.name}`;
-      await File.downloadFileAsync(url, destination, { idempotent: true });
+    await File.downloadFileAsync(MOONSHINE_ARCHIVE_URL, archiveFile, {
+      idempotent: true,
+    });
 
-      completedBytes += spec.approxBytes;
-      onProgress?.({
-        progress: Math.min(1, completedBytes / TINY_ASR_TOTAL_BYTES),
-        fileIndex: idx + 1,
-        totalFiles: TINY_ASR_FILES.length,
-        fileLabel: spec.label,
-      });
+    onProgress?.({
+      progress: 0.72,
+      stage: 'extract',
+      label: 'Extracting speech model…',
+    });
+
+    const extractResult = await SherpaOnnx.Archive.extractTarBz2(
+      archiveFile.uri.replace(/^file:\/\//, ''),
+      root.uri.replace(/^file:\/\//, '')
+    );
+
+    if (!extractResult.success) {
+      throw new Error(extractResult.message ?? 'Failed to extract Moonshine v2 archive.');
     }
+
+    try {
+      if (archiveFile.exists) archiveFile.delete();
+    } catch {
+      // Non-fatal cleanup
+    }
+
+    if (!this.isModelDownloaded()) {
+      throw new Error('Moonshine v2 model files were missing after extraction.');
+    }
+
+    onProgress?.({
+      progress: 1,
+      stage: 'extract',
+      label: 'Speech model ready',
+    });
   }
 
   static async deleteModel(): Promise<void> {
     await this.release();
-    cleanupLegacyTinyAsrDir();
+    cleanupLegacyAsrDirs();
     try {
-      const dir = getModelDir();
+      const dir = getRootDir();
       if (dir.exists) dir.delete();
     } catch {
       // Ignore cleanup errors
     }
   }
 
-  static async ensureInitialized(): Promise<void> {
+  static async ensureInitialized(
+    acceleration: AccelerationMode = 'auto'
+  ): Promise<'nnapi' | 'cpu'> {
     if (!this.isSupported()) {
-      throw new Error('On-device Voice STT is supported on Android and iOS.');
+      throw new Error('On-device speech recognition is supported on Android and iOS.');
     }
-    if (this.initialized) return;
-    if (this.initPromise) return this.initPromise;
+
+    if (
+      this.initialized &&
+      this.activeProvider &&
+      this.configuredAcceleration === acceleration
+    ) {
+      return this.activeProvider;
+    }
+
+    if (this.initialized && this.configuredAcceleration !== acceleration) {
+      await this.release();
+    }
+
+    if (this.initPromise) {
+      await this.initPromise;
+      return this.activeProvider ?? 'cpu';
+    }
 
     this.initPromise = (async () => {
-      cleanupLegacyTinyAsrDir();
-      if (!this.isModelDownloaded()) {
-        throw new Error('On-device voice model is not downloaded yet.');
+      cleanupLegacyAsrDirs();
+      const modelDir = findModelSubdir(getRootDir());
+      if (!modelDir || !this.isModelDownloaded()) {
+        throw new Error('Speech model is not downloaded yet.');
       }
 
-      const dir = getModelDir();
-      const result = await ASR.initialize({
-        modelDir: dir.uri,
-        modelType: 'zipformer',
-        streaming: true,
-        numThreads: 2,
-        decodingMethod: 'greedy_search',
-        modelFiles: {
-          encoder: 'encoder-epoch-99-avg-1.int8.onnx',
-          decoder: 'decoder-epoch-99-avg-1.int8.onnx',
-          joiner: 'joiner-epoch-99-avg-1.int8.onnx',
-          tokens: 'tokens.txt',
-        },
-      });
+      const tryProviders: ('nnapi' | 'cpu')[] =
+        acceleration === 'cpu'
+          ? ['cpu']
+          : Platform.OS === 'android'
+            ? ['nnapi', 'cpu']
+            : ['cpu'];
 
-      if (!result.success) {
-        throw new Error(result.error ?? 'Failed to initialize on-device speech engine.');
+      let lastError: unknown = null;
+
+      for (const provider of tryProviders) {
+        try {
+          const result = await ASR.initialize({
+            modelDir: modelDir.uri,
+            modelType: 'moonshine',
+            streaming: false,
+            // ASRHandler.kt forwards the raw provider string to OfflineModelConfig.provider
+            // and libonnxruntime.so exports NNAPI, though the JS union only lists 'cpu' | 'gpu'.
+            provider: provider as unknown as 'cpu' | 'gpu',
+            numThreads: 4,
+            decodingMethod: 'greedy_search',
+            modelFiles: {
+              encoder: 'encoder_model.ort',
+              mergedDecoder: 'decoder_model_merged.ort',
+              tokens: 'tokens.txt',
+            },
+          });
+
+          if (result.success) {
+            this.initialized = true;
+            this.activeProvider = provider;
+            this.configuredAcceleration = acceleration;
+            return;
+          }
+          lastError = new Error(result.error ?? `Failed with provider ${provider}`);
+        } catch (err) {
+          lastError = err;
+        }
       }
-      this.initialized = true;
+
+      throw lastError ?? new Error('Failed to initialize speech engine.');
     })();
 
     try {
       await this.initPromise;
+      return this.activeProvider ?? 'cpu';
     } finally {
       this.initPromise = null;
     }
   }
 
-  static async startStream(): Promise<void> {
-    await this.ensureInitialized();
-    const res = await ASR.createOnlineStream();
-    if (!res.success) {
-      throw new Error('Failed to start live speech stream.');
-    }
-    this.streamActive = true;
-  }
-
-  static async pushSamples(
-    samples: Float32Array,
-    sampleRate = 16000
+  static async transcribeSamples(
+    samples: number[],
+    sampleRate = 16000,
+    acceleration: AccelerationMode = 'auto'
   ): Promise<string> {
-    if (!this.initialized || !this.streamActive || samples.length === 0) return '';
-    await ASR.acceptWaveform(sampleRate, Array.from(samples));
-    const result = await ASR.getResult();
-    return (result.text ?? '').trim();
+    if (samples.length < sampleRate * 0.25) return '';
+    await this.ensureInitialized(acceleration);
+    const res = await ASR.recognizeFromSamples(sampleRate, samples);
+    if (!res.success) {
+      throw new Error(res.error ?? 'Speech recognition failed.');
+    }
+    return (res.text ?? '').trim();
   }
 
-  static async finishStream(): Promise<string> {
-    if (!this.initialized || !this.streamActive) return '';
-    try {
-      await ASR.finishInput();
-      const result = await ASR.getResult();
-      return (result.text ?? '').trim();
-    } finally {
-      this.streamActive = false;
-      try {
-        await ASR.resetStream();
-      } catch {
-        // Ignore reset failure on teardown
-      }
+  static async transcribeFile(
+    fileUri: string,
+    acceleration: AccelerationMode = 'auto'
+  ): Promise<string> {
+    await this.ensureInitialized(acceleration);
+    const res = await ASR.recognizeFromFile(fileUri);
+    if (!res.success) {
+      throw new Error(res.error ?? 'Speech file transcription failed.');
     }
-  }
-
-  static async resetStream(): Promise<void> {
-    this.streamActive = false;
-    if (!this.initialized) return;
-    try {
-      await ASR.resetStream();
-    } catch {
-      // Ignore reset errors
-    }
+    return (res.text ?? '').trim();
   }
 
   static async release(): Promise<void> {
-    this.streamActive = false;
     if (!this.initialized) return;
     try {
       await ASR.release();
@@ -268,6 +308,7 @@ export class TinyASRService {
       // Ignore release errors
     } finally {
       this.initialized = false;
+      this.activeProvider = null;
     }
   }
 }

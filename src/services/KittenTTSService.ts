@@ -3,12 +3,14 @@ import { Directory, File, Paths } from 'expo-file-system';
 import SherpaOnnx, { TTS } from '@siteed/sherpa-onnx.rn';
 import { AvenTone } from '@/src/config/persona';
 
+// Upgraded from nano-int8 (15M, sluggish & slurred words) to full-precision
+// KittenTTS Mini v0.8 (80M FP32) for crisp, natural articulation.
 const KITTEN_ARCHIVE_URL =
-  'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kitten-nano-en-v0_8-int8.tar.bz2';
+  'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kitten-mini-en-v0_8.tar.bz2';
 const LEXICON_URL =
   'https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/lexicon-us-en.txt';
 
-const ARCHIVE_BYTES = 31_220_690;
+const ARCHIVE_BYTES = 67_550_000;
 const LEXICON_BYTES = 5_956_885;
 export const KITTEN_TTS_TOTAL_MB = Math.round((ARCHIVE_BYTES + LEXICON_BYTES) / 1_000_000);
 
@@ -29,24 +31,27 @@ export const KITTEN_VOICES: readonly KittenVoice[] = [
   { id: 7, name: 'Rosie', vibe: 'Cheerful & crisp' },
 ] as const;
 
-export const DEFAULT_KITTEN_VOICE_ID = 6; // Luna — warm, calm, futuristic Aven companion vibe
+export const DEFAULT_KITTEN_VOICE_ID = 6; // Luna — warm, calm, futuristic Aven vibe
+export const DEFAULT_VOICE_SPEED = 1.22; // Natural lively pace for KittenTTS v0.8
 
-export function getSpeakingRateForTone(tone: AvenTone): number {
-  switch (tone) {
-    case 'playful':
-      return 1.08;
-    case 'concise':
-      return 1.12;
-    case 'focused':
-      return 1.02;
-    case 'companion':
-    default:
-      return 1.0;
-  }
+export function getSpeakingRateForTone(
+  tone: AvenTone,
+  baseSpeed: number = DEFAULT_VOICE_SPEED
+): number {
+  const offset =
+    tone === 'playful'
+      ? 0.05
+      : tone === 'concise'
+        ? 0.08
+        : tone === 'focused'
+          ? 0.02
+          : 0;
+  return Math.min(1.6, Math.max(0.85, baseSpeed + offset));
 }
 
 /**
- * Strips Markdown formatting and symbols so KittenTTS reads naturally.
+ * Normalizes LLM text so KittenTTS's US English lexicon matches contractions,
+ * symbols, and punctuation reliably without silently dropping words.
  */
 export function cleanTextForSpeech(raw: string): string {
   return raw
@@ -57,9 +62,26 @@ export function cleanTextForSpeech(raw: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*\d+\.\s+/gm, '')
+    // Normalize smart/curly quotes & dashes so lexicon lookup matches contractions
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, ', ')
+    .replace(/\u2026/g, '.')
+    // Expand common symbols & tech abbreviations for clearer pronunciation
+    .replace(/&/g, ' and ')
+    .replace(/%/g, ' percent')
+    .replace(/\bAI\b/g, 'A I')
+    .replace(/\bAPI\b/g, 'A P I')
+    .replace(/\bUI\b/g, 'U I')
+    .replace(/\bNPU\b/g, 'N P U')
+    .replace(/\bGPU\b/g, 'G P U')
+    .replace(/\bCPU\b/g, 'C P U')
+    .replace(/\bTTS\b/g, 'T T S')
+    .replace(/\bASR\b/g, 'A S R')
     .replace(/[*_~>]+/g, '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/\s+([,.;!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -71,16 +93,24 @@ export interface KittenDownloadProgress {
 }
 
 function getRootDir(): Directory {
-  return new Directory(Paths.document, 'models', 'kitten-tts-en');
+  return new Directory(Paths.document, 'models', 'kitten-mini-en-v0_8');
+}
+
+function cleanupLegacyKittenDir() {
+  try {
+    const legacy = new Directory(Paths.document, 'models', 'kitten-tts-en');
+    if (legacy.exists) legacy.delete();
+  } catch {
+    // Best-effort cleanup of older nano INT8 pack
+  }
 }
 
 function findModelSubdir(root: Directory): Directory | null {
   try {
     if (!root.exists) return null;
-    if (new File(root, 'model.int8.onnx').exists) return root;
-    const entries = root.list();
-    for (const entry of entries) {
-      if (entry instanceof Directory && new File(entry, 'model.int8.onnx').exists) {
+    if (new File(root, 'model.onnx').exists) return root;
+    for (const entry of root.list()) {
+      if (entry instanceof Directory && new File(entry, 'model.onnx').exists) {
         return entry;
       }
     }
@@ -107,7 +137,7 @@ export class KittenTTSService {
     if (!this.isSupported()) return false;
     const modelDir = findModelSubdir(getRootDir());
     if (!modelDir) return false;
-    const required = ['model.int8.onnx', 'voices.bin', 'tokens.txt', 'lexicon-us-en.txt'];
+    const required = ['model.onnx', 'voices.bin', 'tokens.txt', 'lexicon-us-en.txt'];
     return required.every((name) => {
       const f = new File(modelDir, name);
       return f.exists && (f.size ?? 0) > 100;
@@ -121,15 +151,17 @@ export class KittenTTSService {
       throw new Error('On-device KittenTTS is supported on Android and iOS.');
     }
 
+    cleanupLegacyKittenDir();
+
     const root = getRootDir();
     root.create({ intermediates: true, idempotent: true });
 
-    const archiveFile = new File(Paths.cache, 'kitten-nano-en-v0_8-int8.tar.bz2');
+    const archiveFile = new File(Paths.cache, 'kitten-mini-en-v0_8.tar.bz2');
 
     onProgress?.({
       progress: 0.05,
       stage: 'archive',
-      label: 'Downloading KittenTTS voice…',
+      label: 'Downloading KittenTTS Mini…',
     });
 
     await File.downloadFileAsync(KITTEN_ARCHIVE_URL, archiveFile, { idempotent: true });
@@ -152,16 +184,16 @@ export class KittenTTSService {
     try {
       if (archiveFile.exists) archiveFile.delete();
     } catch {
-      // Non-fatal cache cleanup
+      // Non-fatal cleanup
     }
 
     const modelDir = findModelSubdir(root);
     if (!modelDir) {
-      throw new Error('KittenTTS model files were not found after extraction.');
+      throw new Error('KittenTTS Mini model files were not found after extraction.');
     }
 
     onProgress?.({
-      progress: 0.82,
+      progress: 0.84,
       stage: 'lexicon',
       label: 'Downloading English lexicon…',
     });
@@ -172,12 +204,13 @@ export class KittenTTSService {
     onProgress?.({
       progress: 1,
       stage: 'lexicon',
-      label: 'KittenTTS ready',
+      label: 'KittenTTS Mini ready',
     });
   }
 
   static async deleteModel(): Promise<void> {
     await this.release();
+    cleanupLegacyKittenDir();
     try {
       const root = getRootDir();
       if (root.exists) root.delete();
@@ -190,29 +223,33 @@ export class KittenTTSService {
     if (!this.isSupported()) {
       throw new Error('On-device KittenTTS is supported on Android and iOS.');
     }
+
     if (this.initialized) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
+      cleanupLegacyKittenDir();
       const modelDir = findModelSubdir(getRootDir());
       if (!modelDir || !this.isModelDownloaded()) {
-        throw new Error('KittenTTS voice model is not downloaded yet.');
+        throw new Error('KittenTTS Mini voice model is not downloaded yet.');
       }
 
+      // TtsModels.kt does not forward `provider` to OfflineTtsModelConfig;
+      // KittenTTS runs on CPU using 4 threads.
       const res = await TTS.initialize({
         ttsModelType: 'kitten',
         modelDir: modelDir.uri,
-        modelFile: 'model.int8.onnx',
+        modelFile: 'model.onnx',
         voicesFile: 'voices.bin',
         tokensFile: 'tokens.txt',
         lexiconFile: 'lexicon-us-en.txt',
-        numThreads: 2,
+        numThreads: 4,
       });
-
-      if (!res.success) {
-        throw new Error(res.error ?? 'Failed to initialize KittenTTS.');
+      if (res.success) {
+        this.initialized = true;
+        return;
       }
-      this.initialized = true;
+      throw new Error(res.error ?? 'Failed to initialize KittenTTS Mini.');
     })();
 
     try {
@@ -227,6 +264,7 @@ export class KittenTTSService {
     options?: {
       speakerId?: number;
       tone?: AvenTone;
+      baseSpeed?: number;
       speakingRate?: number;
     }
   ): Promise<void> {
@@ -238,7 +276,8 @@ export class KittenTTSService {
 
     const speakerId = options?.speakerId ?? DEFAULT_KITTEN_VOICE_ID;
     const speakingRate =
-      options?.speakingRate ?? getSpeakingRateForTone(options?.tone ?? 'companion');
+      options?.speakingRate ??
+      getSpeakingRateForTone(options?.tone ?? 'companion', options?.baseSpeed);
 
     this.speaking = true;
     try {

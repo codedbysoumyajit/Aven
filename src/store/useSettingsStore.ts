@@ -2,7 +2,11 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { DEFAULT_MODEL_ID, isValidModelId, ModelProvider } from '@/src/config/models';
 import { AvenTone } from '@/src/config/persona';
-import { DEFAULT_KITTEN_VOICE_ID } from '@/src/services/KittenTTSService';
+import {
+  DEFAULT_KITTEN_VOICE_ID,
+  DEFAULT_VOICE_SPEED,
+} from '@/src/services/KittenTTSService';
+import type { AccelerationMode } from '@/src/services/TinyASRService';
 import { sqliteStorage } from './sqliteStorage';
 
 export type ThemeMode = 'light' | 'dark';
@@ -21,6 +25,8 @@ interface SettingsState extends ProviderApiKeys {
   customInstructions: string;
   voiceSpeechEnabled: boolean;
   kittenVoiceId: number;
+  voiceSpeed: number;
+  voiceAcceleration: AccelerationMode;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setModel: (model: string) => void;
@@ -33,6 +39,8 @@ interface SettingsState extends ProviderApiKeys {
   setCustomInstructions: (text: string) => void;
   setVoiceSpeechEnabled: (enabled: boolean) => void;
   setKittenVoiceId: (id: number) => void;
+  setVoiceSpeed: (speed: number) => void;
+  setVoiceAcceleration: (mode: AccelerationMode) => void;
 }
 
 const DEFAULT_STATE = {
@@ -46,6 +54,8 @@ const DEFAULT_STATE = {
   customInstructions: '',
   voiceSpeechEnabled: true,
   kittenVoiceId: DEFAULT_KITTEN_VOICE_ID,
+  voiceSpeed: DEFAULT_VOICE_SPEED,
+  voiceAcceleration: 'auto' as AccelerationMode,
 };
 
 const VALID_TONES: AvenTone[] = ['companion', 'playful', 'focused', 'concise'];
@@ -86,6 +96,8 @@ export const useSettingsStore = create<SettingsState>()(
       setCustomInstructions: (text) => set({ customInstructions: text }),
       setVoiceSpeechEnabled: (enabled) => set({ voiceSpeechEnabled: enabled }),
       setKittenVoiceId: (id) => set({ kittenVoiceId: id }),
+      setVoiceSpeed: (voiceSpeed) => set({ voiceSpeed }),
+      setVoiceAcceleration: (voiceAcceleration) => set({ voiceAcceleration }),
     }),
     {
       name: 'settings-storage',
@@ -136,6 +148,18 @@ export const useSettingsStore = create<SettingsState>()(
             saved.kittenVoiceId <= 7
               ? saved.kittenVoiceId
               : DEFAULT_STATE.kittenVoiceId,
+          voiceSpeed:
+            typeof saved.voiceSpeed === 'number' &&
+            saved.voiceSpeed >= 0.85 &&
+            saved.voiceSpeed <= 1.6
+              ? saved.voiceSpeed
+              : DEFAULT_STATE.voiceSpeed,
+          voiceAcceleration:
+            saved.voiceAcceleration === 'auto' ||
+            saved.voiceAcceleration === 'nnapi' ||
+            saved.voiceAcceleration === 'cpu'
+              ? saved.voiceAcceleration
+              : DEFAULT_STATE.voiceAcceleration,
         };
       },
     }

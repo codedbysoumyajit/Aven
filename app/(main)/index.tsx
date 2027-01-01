@@ -468,6 +468,7 @@ export default function ChatScreen() {
     customInstructions,
     voiceSpeechEnabled,
     kittenVoiceId,
+    voiceSpeed,
   } = useSettingsStore();
   const c = useTheme();
   const headerHeight = useHeaderHeight();
@@ -602,6 +603,7 @@ export default function ChatScreen() {
         await KittenTTSService.speak(text, {
           speakerId: kittenVoiceId,
           tone: avenTone,
+          baseSpeed: voiceSpeed,
         });
       } catch (err: any) {
         Alert.alert('Speech error', err?.message ?? 'Could not play speech.');
@@ -609,7 +611,7 @@ export default function ChatScreen() {
         setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
       }
     },
-    [avenTone, kittenVoiceId, router, speakingMessageId]
+    [avenTone, kittenVoiceId, voiceSpeed, router, speakingMessageId]
   );
 
   const sendToAI = useCallback(
@@ -798,6 +800,7 @@ export default function ChatScreen() {
           KittenTTSService.speak(cleanText, {
             speakerId: kittenVoiceId,
             tone: avenTone,
+            baseSpeed: voiceSpeed,
           })
             .catch(() => {})
             .finally(() => {
@@ -858,6 +861,7 @@ export default function ChatScreen() {
       customInstructions,
       voiceSpeechEnabled,
       kittenVoiceId,
+      voiceSpeed,
       user?.name,
       model,
       addMessage,

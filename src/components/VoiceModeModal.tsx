@@ -32,12 +32,15 @@ import {
   KITTEN_TTS_TOTAL_MB,
   KittenTTSService,
 } from '@/src/services/KittenTTSService';
+import { useSettingsStore } from '@/src/store/useSettingsStore';
 import { useTheme } from '@/src/theme/useTheme';
 import { AvenAvatar } from './AvenAvatar';
 import { GeminiBackdrop } from './GeminiBackdrop';
 
 const BAR_WEIGHTS = [0.35, 0.55, 0.78, 0.92, 1.0, 0.85, 0.95, 1.0, 0.88, 0.72, 0.5, 0.32];
 const SAMPLE_RATE = 16000;
+const MAX_BUFFER_SAMPLES = SAMPLE_RATE * 45;
+const LIVE_DECODE_INTERVAL_MS = 950;
 
 type VoicePhase =
   | 'checking'
@@ -113,16 +116,6 @@ function WaveBar({
   );
 }
 
-function formatReadableCase(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return '';
-  // Streaming Zipformer 20M outputs UPPERCASE by default; convert to natural sentence case
-  const isAllCaps = trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed);
-  if (!isAllCaps) return trimmed;
-  const lower = trimmed.toLowerCase();
-  return lower.charAt(0).toUpperCase() + lower.slice(1);
-}
-
 export function VoiceModeModal({
   visible,
   onClose,
@@ -130,11 +123,13 @@ export function VoiceModeModal({
 }: VoiceModeModalProps) {
   const c = useTheme();
   const insets = useSafeAreaInsets();
+  const voiceAcceleration = useSettingsStore((s) => s.voiceAcceleration);
   const { startRecording, stopRecording } = useAudioRecorder();
 
   const [phase, setPhase] = useState<VoicePhase>('checking');
   const [transcript, setTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [activeBackend, setActiveBackend] = useState<'nnapi' | 'cpu' | null>(null);
   const [dlStatus, setDlStatus] = useState({
     progress: 0,
     label: 'Preparing download…',
@@ -142,10 +137,13 @@ export function VoiceModeModal({
 
   const audioLevel = useSharedValue(0);
   const idlePulse = useSharedValue(1);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const totalSamplesRef = useRef(0);
+  const decodingRef = useRef(false);
+  const lastDecodeAtRef = useRef(0);
   const isRecordingRef = useRef(false);
   const closedRef = useRef(false);
   const transcriptRef = useRef('');
-  const streamQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     transcriptRef.current = transcript;
@@ -176,6 +174,47 @@ export function VoiceModeModal({
     width: `${Math.min(100, Math.round(dlStatus.progress * 100))}%`,
   }));
 
+  const resetAudioBuffer = () => {
+    pcmChunksRef.current = [];
+    totalSamplesRef.current = 0;
+    lastDecodeAtRef.current = 0;
+    decodingRef.current = false;
+  };
+
+  const materializePcm = (): number[] => {
+    const total = totalSamplesRef.current;
+    const out = new Array<number>(total);
+    let offset = 0;
+    for (const chunk of pcmChunksRef.current) {
+      for (let i = 0; i < chunk.length; i++) {
+        out[offset++] = chunk[i]!;
+      }
+    }
+    return out;
+  };
+
+  const runLiveDecode = useCallback(async () => {
+    if (decodingRef.current || !isRecordingRef.current || closedRef.current) return;
+    if (totalSamplesRef.current < SAMPLE_RATE * 0.45) return;
+
+    decodingRef.current = true;
+    lastDecodeAtRef.current = Date.now();
+    try {
+      const text = await TinyASRService.transcribeSamples(
+        materializePcm(),
+        SAMPLE_RATE,
+        voiceAcceleration
+      );
+      if (!closedRef.current && text) {
+        setTranscript(text);
+      }
+    } catch {
+      // Non-fatal during live preview; final decode will handle errors cleanly
+    } finally {
+      decodingRef.current = false;
+    }
+  }, [voiceAcceleration]);
+
   const stopRecorderSafe = useCallback(async () => {
     if (!isRecordingRef.current) return null;
     isRecordingRef.current = false;
@@ -190,7 +229,7 @@ export function VoiceModeModal({
     if (closedRef.current) return;
     setErrorMsg('');
     setTranscript('');
-    streamQueueRef.current = Promise.resolve();
+    resetAudioBuffer();
 
     try {
       const perm = await AudioStudioModule.requestPermissionsAsync();
@@ -201,11 +240,9 @@ export function VoiceModeModal({
       }
 
       setPhase('loading_engine');
-      await TinyASRService.startStream();
-      if (closedRef.current) {
-        await TinyASRService.resetStream();
-        return;
-      }
+      const provider = await TinyASRService.ensureInitialized(voiceAcceleration);
+      if (closedRef.current) return;
+      setActiveBackend(provider);
 
       isRecordingRef.current = true;
       setPhase('listening');
@@ -215,7 +252,7 @@ export function VoiceModeModal({
         sampleRate: SAMPLE_RATE,
         channels: 1,
         encoding: 'pcm_16bit',
-        interval: 160,
+        interval: 180,
         keepAwake: true,
         android: {
           audioSource: 'voiceRecognition',
@@ -249,16 +286,19 @@ export function VoiceModeModal({
           const level = computeAudioLevel(samples);
           audioLevel.set(withTiming(level, { duration: 120 }));
 
-          // Serialize native streaming calls so chunks stay strictly ordered
-          streamQueueRef.current = streamQueueRef.current
-            .then(async () => {
-              if (!isRecordingRef.current || closedRef.current) return;
-              const liveText = await TinyASRService.pushSamples(samples, SAMPLE_RATE);
-              if (!closedRef.current && liveText) {
-                setTranscript(formatReadableCase(liveText));
-              }
-            })
-            .catch(() => {});
+          pcmChunksRef.current.push(samples);
+          totalSamplesRef.current += samples.length;
+          while (
+            totalSamplesRef.current > MAX_BUFFER_SAMPLES &&
+            pcmChunksRef.current.length > 1
+          ) {
+            const dropped = pcmChunksRef.current.shift()!;
+            totalSamplesRef.current -= dropped.length;
+          }
+
+          if (Date.now() - lastDecodeAtRef.current >= LIVE_DECODE_INTERVAL_MS) {
+            runLiveDecode();
+          }
         },
       });
     } catch (err: any) {
@@ -267,27 +307,46 @@ export function VoiceModeModal({
       setErrorMsg(err?.message ?? 'Could not start voice capture.');
       setPhase('error');
     }
-  }, [audioLevel, startRecording]);
+  }, [audioLevel, runLiveDecode, startRecording, voiceAcceleration]);
 
   const handleStopAndSend = useCallback(async () => {
     if (phase === 'finalizing') return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     audioLevel.set(withTiming(0, { duration: 180 }));
 
+    const hadRecording = isRecordingRef.current;
     setPhase('finalizing');
-    await stopRecorderSafe();
-    await streamQueueRef.current;
+    const recording = await stopRecorderSafe();
+
+    let waits = 0;
+    while (decodingRef.current && waits < 18) {
+      await new Promise((r) => setTimeout(r, 80));
+      waits += 1;
+    }
 
     let finalText = transcriptRef.current.trim();
     try {
-      const drained = await TinyASRService.finishStream();
-      if (drained) {
-        finalText = formatReadableCase(drained);
+      if (hadRecording && totalSamplesRef.current >= SAMPLE_RATE * 0.3) {
+        finalText = await TinyASRService.transcribeSamples(
+          materializePcm(),
+          SAMPLE_RATE,
+          voiceAcceleration
+        );
+      } else if (!finalText && recording?.fileUri) {
+        finalText = await TinyASRService.transcribeFile(
+          recording.fileUri,
+          voiceAcceleration
+        );
       }
-    } catch {
-      // Keep live transcript if finish drained empty
+    } catch (err: any) {
+      if (!finalText) {
+        setErrorMsg(err?.message ?? 'Transcription failed.');
+        setPhase('error');
+        return;
+      }
     }
 
+    finalText = finalText.trim();
     if (!finalText) {
       setErrorMsg("Didn't catch anything. Tap the mic and try again.");
       setPhase('ready');
@@ -295,9 +354,10 @@ export function VoiceModeModal({
     }
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    resetAudioBuffer();
     onClose();
     setTimeout(() => onSendTranscript(finalText), 140);
-  }, [audioLevel, onClose, onSendTranscript, phase, stopRecorderSafe]);
+  }, [audioLevel, onClose, onSendTranscript, phase, stopRecorderSafe, voiceAcceleration]);
 
   const handleDownloadModel = useCallback(async () => {
     setErrorMsg('');
@@ -309,22 +369,16 @@ export function VoiceModeModal({
       if (needAsr) {
         await TinyASRService.downloadModel((info) => {
           if (closedRef.current) return;
-          const scaled = needTts ? info.progress * 0.55 : info.progress;
-          setDlStatus({
-            progress: scaled,
-            label: `Speech model ${info.fileIndex}/${info.totalFiles} · ${info.fileLabel}`,
-          });
+          const scaled = needTts ? info.progress * 0.38 : info.progress;
+          setDlStatus({ progress: scaled, label: info.label });
         });
       }
 
       if (needTts && !closedRef.current) {
         await KittenTTSService.downloadModel((info) => {
           if (closedRef.current) return;
-          const scaled = needAsr ? 0.55 + info.progress * 0.45 : info.progress;
-          setDlStatus({
-            progress: scaled,
-            label: info.label,
-          });
+          const scaled = needAsr ? 0.38 + info.progress * 0.62 : info.progress;
+          setDlStatus({ progress: scaled, label: info.label });
         });
       }
 
@@ -344,8 +398,7 @@ export function VoiceModeModal({
     closedRef.current = true;
     audioLevel.set(0);
     await stopRecorderSafe();
-    await streamQueueRef.current;
-    await TinyASRService.resetStream();
+    resetAudioBuffer();
     setTranscript('');
     setErrorMsg('');
     onClose();
@@ -356,7 +409,7 @@ export function VoiceModeModal({
       closedRef.current = true;
       audioLevel.set(0);
       stopRecorderSafe();
-      TinyASRService.resetStream();
+      resetAudioBuffer();
       return;
     }
 
@@ -373,7 +426,10 @@ export function VoiceModeModal({
         return;
       }
 
-      if (TinyASRService.isModelDownloaded()) {
+      if (
+        TinyASRService.isModelDownloaded() &&
+        KittenTTSService.isModelDownloaded()
+      ) {
         startListening();
       } else {
         setPhase('needs_model');
@@ -393,6 +449,9 @@ export function VoiceModeModal({
         ? 'thinking'
         : 'online';
 
+  const backendLabel =
+    activeBackend === 'nnapi' ? 'NPU / NNAPI' : activeBackend === 'cpu' ? 'CPU' : 'On-device';
+
   return (
     <Modal
       visible={visible}
@@ -400,6 +459,7 @@ export function VoiceModeModal({
       animationType="fade"
       onRequestClose={handleCancel}
       statusBarTranslucent
+      navigationBarTranslucent
     >
       <View style={[styles.root, { backgroundColor: c.bg }]}>
         <GeminiBackdrop intensity="vivid" />
@@ -419,7 +479,7 @@ export function VoiceModeModal({
               ]}
             />
             <Text style={[styles.engineText, { color: c.text }]}>
-              On-device Voice
+              Voice · {backendLabel}
             </Text>
           </View>
 
@@ -489,13 +549,13 @@ export function VoiceModeModal({
             >
               <Text style={[styles.dlTitle, { color: c.text }]}>
                 {phase === 'downloading'
-                  ? 'Downloading voice pack…'
-                  : 'Download offline voice pack'}
+                  ? 'Updating voice pack…'
+                  : 'Download upgraded voice pack'}
               </Text>
               <Text style={[styles.dlSub, { color: c.textSecondary }]}>
                 {phase === 'downloading'
                   ? `${dlStatus.label} (${Math.round(dlStatus.progress * 100)}%)`
-                  : `Streaming Zipformer + KittenTTS · ~${TINY_ASR_TOTAL_MB + KITTEN_TTS_TOTAL_MB} MB\nEverything runs 100% on your device.`}
+                  : `Moonshine v2 + KittenTTS Mini · ~${TINY_ASR_TOTAL_MB + KITTEN_TTS_TOTAL_MB} MB\nCrisp punctuation, natural voice & NPU support.`}
               </Text>
 
               {errorMsg ? (
@@ -543,9 +603,9 @@ export function VoiceModeModal({
             <View style={styles.transcriptWrap}>
               <Text style={[styles.statusLabel, { color: c.textSecondary }]}>
                 {phase === 'loading_engine'
-                  ? 'Starting speech engine…'
+                  ? 'Starting Moonshine v2…'
                   : phase === 'finalizing'
-                    ? 'Finishing transcription…'
+                    ? 'Polishing transcript…'
                     : phase === 'listening'
                       ? transcript
                         ? 'Listening live'
