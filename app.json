@@ -50,7 +50,9 @@
           "photosPermission": "Allow Aven to access your photos and videos so you can ask about them.",
           "cameraPermission": "Allow Aven to use your camera so you can snap photos and ask about them."
         }
-      ]
+      ],
+      "@siteed/sherpa-onnx.rn",
+      "@siteed/audio-studio"
     ],
     "experiments": {
       "typedRoutes": true,

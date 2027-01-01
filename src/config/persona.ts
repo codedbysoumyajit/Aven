@@ -52,6 +52,7 @@ export interface BuildPersonaOptions {
   autoLearnEnabled?: boolean;
   memories?: MemoryItem[];
   recentTopics?: string;
+  voiceMode?: boolean;
 }
 
 export function buildAvenSystemPrompt({
@@ -63,6 +64,7 @@ export function buildAvenSystemPrompt({
   autoLearnEnabled = false,
   memories = [],
   recentTopics,
+  voiceMode = false,
 }: BuildPersonaOptions): string | undefined {
   const sections: string[] = [];
 
@@ -119,6 +121,18 @@ export function buildAvenSystemPrompt({
         ].join('\n')
       );
     }
+  }
+
+  if (voiceMode) {
+    sections.push(
+      [
+        'Voice mode response style (IMPORTANT):',
+        '- The user just spoke to you out loud and your reply will be read aloud by KittenTTS as Aven.',
+        '- Keep your reply SHORT, warm, natural, and spoken — strictly 1 to 2 brief sentences (under 40 words total).',
+        '- Do NOT write paragraphs, bullet lists, headings, code blocks, URLs, Markdown formatting, or emojis.',
+        '- Respond directly like a friendly companion talking back in real life.',
+      ].join('\n')
+    );
   }
 
   const extra = customInstructions?.trim();

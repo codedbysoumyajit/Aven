@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Linking,
   ScrollView,
   StyleSheet,
@@ -28,12 +29,14 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Mic,
   Moon,
   Pencil,
   Sparkles,
   Sun,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react-native';
 import {
@@ -44,6 +47,12 @@ import {
 } from '@/src/config/models';
 import { AVEN_TONES } from '@/src/config/persona';
 import { ChatBackupService } from '@/src/services/ChatBackupService';
+import { TINY_ASR_TOTAL_MB, TinyASRService } from '@/src/services/TinyASRService';
+import {
+  KITTEN_TTS_TOTAL_MB,
+  KITTEN_VOICES,
+  KittenTTSService,
+} from '@/src/services/KittenTTSService';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useChatStore } from '@/src/store/useChatStore';
 import { useMemoryStore } from '@/src/store/useMemoryStore';
@@ -75,6 +84,10 @@ export default function SettingsScreen() {
     setAvenTone,
     customInstructions,
     setCustomInstructions,
+    voiceSpeechEnabled,
+    setVoiceSpeechEnabled,
+    kittenVoiceId,
+    setKittenVoiceId,
   } = useSettingsStore();
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
@@ -98,6 +111,11 @@ export default function SettingsScreen() {
   const [draftName, setDraftName] = useState(user?.name ?? '');
   const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNotice>(null);
+  const [asrReady, setAsrReady] = useState(() => TinyASRService.isModelDownloaded());
+  const [asrBusy, setAsrBusy] = useState(false);
+  const [ttsReady, setTtsReady] = useState(() => KittenTTSService.isModelDownloaded());
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
 
   const activeModel = getModelById(model);
   const profileInitial = (user?.name?.trim() || 'G').charAt(0).toUpperCase();
@@ -134,6 +152,101 @@ export default function SettingsScreen() {
     await updateName(trimmed);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setEditingName(false);
+  };
+
+  const handleVoiceModelAction = async () => {
+    if (asrBusy) return;
+    if (!TinyASRService.isSupported()) {
+      Alert.alert('Mobile only', 'On-device TinyASR runs on Android and iOS.');
+      return;
+    }
+
+    if (asrReady) {
+      Alert.alert(
+        'Remove TinyASR model?',
+        `This frees ~${TINY_ASR_TOTAL_MB} MB of local storage. You can download it again anytime.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: async () => {
+              await TinyASRService.deleteModel();
+              setAsrReady(false);
+              Haptics.selectionAsync().catch(() => {});
+            },
+          },
+        ]
+      );
+      return;
+    }
+
+    setAsrBusy(true);
+    try {
+      await TinyASRService.downloadModel();
+      setAsrReady(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err: any) {
+      Alert.alert('Download failed', err?.message ?? 'Could not download TinyASR.');
+    } finally {
+      setAsrBusy(false);
+    }
+  };
+
+  const handleTtsModelAction = async () => {
+    if (ttsBusy) return;
+    if (!KittenTTSService.isSupported()) {
+      Alert.alert('Mobile only', 'On-device KittenTTS runs on Android and iOS.');
+      return;
+    }
+
+    if (ttsReady) {
+      Alert.alert(
+        'Remove KittenTTS model?',
+        `This frees ~${KITTEN_TTS_TOTAL_MB} MB of local storage. You can download it again anytime.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: async () => {
+              await KittenTTSService.deleteModel();
+              setTtsReady(false);
+              Haptics.selectionAsync().catch(() => {});
+            },
+          },
+        ]
+      );
+      return;
+    }
+
+    setTtsBusy(true);
+    try {
+      await KittenTTSService.downloadModel();
+      setTtsReady(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err: any) {
+      Alert.alert('Download failed', err?.message ?? 'Could not download KittenTTS.');
+    } finally {
+      setTtsBusy(false);
+    }
+  };
+
+  const handlePreviewVoice = async (voiceId: number, voiceName: string) => {
+    setKittenVoiceId(voiceId);
+    Haptics.selectionAsync().catch(() => {});
+    if (!ttsReady || previewingVoice) return;
+    setPreviewingVoice(true);
+    try {
+      await KittenTTSService.speak(`Hey, I'm Aven. Nice to chat with you!`, {
+        speakerId: voiceId,
+        tone: avenTone,
+      });
+    } catch (err: any) {
+      Alert.alert(`Preview (${voiceName})`, err?.message ?? 'Could not play preview.');
+    } finally {
+      setPreviewingVoice(false);
+    }
   };
 
   const handleExport = async () => {
@@ -459,6 +572,132 @@ export default function SettingsScreen() {
               maxLength={600}
               textAlignVertical="top"
             />
+          </View>
+        </View>
+
+        {/* Voice (TinyASR + KittenTTS) */}
+        <Text style={[styles.sectionLabel, { color: c.textMuted }]}>Voice</Text>
+        <View
+          style={[
+            styles.groupCard,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          <View
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              <Volume2 size={16} color={c.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: c.text }]}>Speak replies</Text>
+              <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
+                Short spoken replies in voice mode
+              </Text>
+            </View>
+            <Switch
+              value={voiceSpeechEnabled}
+              onValueChange={(next) => {
+                Haptics.selectionAsync().catch(() => {});
+                setVoiceSpeechEnabled(next);
+              }}
+              trackColor={{ false: c.surfaceLight, true: c.primary }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <TouchableOpacity
+            onPress={handleVoiceModelAction}
+            disabled={asrBusy}
+            activeOpacity={0.72}
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              <Mic size={16} color={c.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: c.text }]}>TinyASR (input)</Text>
+              <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
+                On-device · ~{TINY_ASR_TOTAL_MB} MB
+              </Text>
+            </View>
+            {asrBusy ? (
+              <ActivityIndicator size="small" color={c.accent} />
+            ) : (
+              <Text style={[styles.rowValue, { color: asrReady ? c.success : c.accent }]}>
+                {asrReady ? 'Ready' : 'Download'}
+              </Text>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={handleTtsModelAction}
+            disabled={ttsBusy}
+            activeOpacity={0.72}
+            style={[
+              styles.row,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+            ]}
+          >
+            <View style={[styles.rowIcon, { backgroundColor: c.surfaceLight }]}>
+              <Volume2 size={16} color={c.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: c.text }]}>KittenTTS (voice)</Text>
+              <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
+                On-device · ~{KITTEN_TTS_TOTAL_MB} MB
+              </Text>
+            </View>
+            {ttsBusy ? (
+              <ActivityIndicator size="small" color={c.accent} />
+            ) : (
+              <Text style={[styles.rowValue, { color: ttsReady ? c.success : c.accent }]}>
+                {ttsReady ? 'Ready' : 'Download'}
+              </Text>
+            )}
+          </TouchableOpacity>
+
+          <View style={styles.voicePickerWrap}>
+            <Text style={[styles.fieldLabel, { color: c.textSecondary }]}>
+              Aven voice {ttsReady ? '(tap to preview)' : ''}
+            </Text>
+            <View style={styles.voiceChips}>
+              {KITTEN_VOICES.map((voice) => {
+                const active = kittenVoiceId === voice.id;
+                return (
+                  <TouchableOpacity
+                    key={voice.id}
+                    onPress={() => handlePreviewVoice(voice.id, voice.name)}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.voiceChip,
+                      {
+                        backgroundColor: active ? c.primaryGlow : c.surfaceLight,
+                        borderColor: active ? c.primary + '66' : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.voiceChipName,
+                        { color: active ? c.text : c.textSecondary },
+                      ]}
+                    >
+                      {voice.name}
+                    </Text>
+                    <Text style={[styles.voiceChipVibe, { color: c.textMuted }]}>
+                      {voice.vibe}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
         </View>
 
@@ -839,6 +1078,33 @@ const styles = StyleSheet.create({
     minHeight: 68,
     fontSize: 13.5,
     lineHeight: 19,
+  },
+
+  voicePickerWrap: {
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 10,
+  },
+  voiceChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  voiceChip: {
+    width: '48%',
+    flexGrow: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    gap: 1,
+  },
+  voiceChipName: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  voiceChipVibe: {
+    fontSize: 11,
   },
 
   keyStatusWrap: {

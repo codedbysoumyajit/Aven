@@ -34,6 +34,7 @@ import { useHeaderHeight } from '@react-navigation/elements';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowUp,
+  AudioLines,
   Brain,
   Bug,
   Check,
@@ -48,6 +49,7 @@ import {
   Terminal,
   Trash2,
   Video,
+  Volume2,
   Workflow,
   X,
 } from 'lucide-react-native';
@@ -58,6 +60,7 @@ import { getApiKeyForProvider, useSettingsStore } from '@/src/store/useSettingsS
 import { useTheme } from '@/src/theme/useTheme';
 import { AIService, AIMessage } from '@/src/services/AIService';
 import { AttachmentService, formatBytes } from '@/src/services/AttachmentService';
+import { KittenTTSService } from '@/src/services/KittenTTSService';
 import {
   buildRecentTopicsSummary,
   extractMemoriesFromUserMessage,
@@ -75,6 +78,7 @@ import { ThinkingAnimation } from '@/src/components/ThinkingAnimation';
 import { MarkdownRenderer } from '@/src/components/MarkdownRenderer';
 import { AvenAvatar } from '@/src/components/AvenAvatar';
 import { AttachmentSheet, PickerAction } from '@/src/components/AttachmentSheet';
+import { VoiceModeModal } from '@/src/components/VoiceModeModal';
 import { GeminiBackdrop } from '@/src/components/GeminiBackdrop';
 import { TopBarFade } from '@/src/components/TopBarFade';
 
@@ -162,6 +166,8 @@ const MessageRow = React.memo(
     onDelete,
     onRegenerate,
     onOpenMemory,
+    onToggleSpeak,
+    isSpeaking,
     canRegenerate,
     thinkingStatus,
   }: {
@@ -170,6 +176,8 @@ const MessageRow = React.memo(
     onDelete: (messageId: string) => void;
     onRegenerate?: () => void;
     onOpenMemory?: () => void;
+    onToggleSpeak?: (messageId: string, text: string) => void;
+    isSpeaking: boolean;
     canRegenerate: boolean;
     thinkingStatus?: string;
   }) => {
@@ -354,6 +362,31 @@ const MessageRow = React.memo(
               </Text>
             </TouchableOpacity>
 
+            {onToggleSpeak && (
+              <TouchableOpacity
+                onPress={() => onToggleSpeak(item.id, item.content)}
+                style={[
+                  styles.aiActionPill,
+                  { backgroundColor: isSpeaking ? c.accentGlow : c.surfaceLight },
+                ]}
+                activeOpacity={0.7}
+              >
+                {isSpeaking ? (
+                  <Square size={11} color={c.accent} fill={c.accent} />
+                ) : (
+                  <Volume2 size={13} color={c.textSecondary} />
+                )}
+                <Text
+                  style={[
+                    styles.aiActionText,
+                    { color: isSpeaking ? c.accent : c.textSecondary },
+                  ]}
+                >
+                  {isSpeaking ? 'Stop' : 'Speak'}
+                </Text>
+              </TouchableOpacity>
+            )}
+
             {canRegenerate && onRegenerate && (
               <TouchableOpacity
                 onPress={onRegenerate}
@@ -386,6 +419,7 @@ const MessageRow = React.memo(
     prev.item.isStreaming === next.item.isStreaming &&
     prev.item.durationMs === next.item.durationMs &&
     prev.item.savedMemories?.length === next.item.savedMemories?.length &&
+    prev.isSpeaking === next.isSpeaking &&
     prev.thinkingStatus === next.thinkingStatus &&
     prev.canRegenerate === next.canRegenerate &&
     prev.c === next.c
@@ -398,6 +432,8 @@ export default function ChatScreen() {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [isFocused, setIsFocused] = useState(false);
   const [loading, setLoading] = useState(false);
   const [thinkingStatus, setThinkingStatus] = useState<string | undefined>(undefined);
@@ -430,6 +466,8 @@ export default function ChatScreen() {
     avenPersonaEnabled,
     avenTone,
     customInstructions,
+    voiceSpeechEnabled,
+    kittenVoiceId,
   } = useSettingsStore();
   const c = useTheme();
   const headerHeight = useHeaderHeight();
@@ -497,6 +535,8 @@ export default function ChatScreen() {
     const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (nextAppState.match(/inactive|background/)) {
         abortControllerRef.current?.abort();
+        KittenTTSService.stop();
+        setSpeakingMessageId(null);
         clearFlushTimer();
         const currentSessions = useChatStore.getState().sessions;
         currentSessions.forEach((s) => {
@@ -532,12 +572,53 @@ export default function ChatScreen() {
     messagesLengthRef.current = messages.length;
   }, [messages.length, scrollToEnd]);
 
+  const handleToggleSpeak = useCallback(
+    async (messageId: string, text: string) => {
+      if (speakingMessageId === messageId) {
+        await KittenTTSService.stop();
+        setSpeakingMessageId(null);
+        return;
+      }
+
+      if (!KittenTTSService.isSupported()) {
+        Alert.alert('Mobile only', 'KittenTTS voice playback is available on Android and iOS.');
+        return;
+      }
+
+      if (!KittenTTSService.isModelDownloaded()) {
+        Alert.alert(
+          'Download KittenTTS',
+          'Download the offline KittenTTS voice pack (~37 MB) in Settings to hear Aven speak.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => router.push('/(main)/settings') },
+          ]
+        );
+        return;
+      }
+
+      setSpeakingMessageId(messageId);
+      try {
+        await KittenTTSService.speak(text, {
+          speakerId: kittenVoiceId,
+          tone: avenTone,
+        });
+      } catch (err: any) {
+        Alert.alert('Speech error', err?.message ?? 'Could not play speech.');
+      } finally {
+        setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
+      }
+    },
+    [avenTone, kittenVoiceId, router, speakingMessageId]
+  );
+
   const sendToAI = useCallback(
     async (
       sessionId: string,
       promptText: string,
       replaceAiId?: string,
-      pendingAttachments?: ChatAttachment[]
+      pendingAttachments?: ChatAttachment[],
+      isVoiceMode = false
     ) => {
       if (!activeApiKey.trim()) {
         Alert.alert(
@@ -653,6 +734,7 @@ export default function ChatScreen() {
           autoLearnEnabled: latestMemoryState.autoLearnEnabled,
           memories: latestMemoryState.memories,
           recentTopics,
+          voiceMode: isVoiceMode,
         });
 
         const finalRaw = await AIService.streamMessage({
@@ -705,6 +787,24 @@ export default function ChatScreen() {
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
+        // Speak short voice-mode responses automatically with KittenTTS
+        if (
+          isVoiceMode &&
+          voiceSpeechEnabled &&
+          cleanText &&
+          KittenTTSService.isModelDownloaded()
+        ) {
+          setSpeakingMessageId(aiMsgId);
+          KittenTTSService.speak(cleanText, {
+            speakerId: kittenVoiceId,
+            tone: avenTone,
+          })
+            .catch(() => {})
+            .finally(() => {
+              setSpeakingMessageId((curr) => (curr === aiMsgId ? null : curr));
+            });
+        }
+
         if (sessionMessages.filter((m) => m.role === 'user').length <= 1 && !replaceAiId) {
           const shortTitle =
             promptText.length > 38 ? `${promptText.slice(0, 38)}…` : promptText;
@@ -756,6 +856,8 @@ export default function ChatScreen() {
       avenPersonaEnabled,
       avenTone,
       customInstructions,
+      voiceSpeechEnabled,
+      kittenVoiceId,
       user?.name,
       model,
       addMessage,
@@ -803,11 +905,16 @@ export default function ChatScreen() {
   }, []);
 
   const handleSend = useCallback(
-    async (overrideText?: string) => {
+    async (overrideText?: string, isVoiceMode = false) => {
       if (loading && !overrideText) {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         abortControllerRef.current?.abort();
         return;
+      }
+
+      if (speakingMessageId) {
+        KittenTTSService.stop();
+        setSpeakingMessageId(null);
       }
 
       const text = (overrideText ?? input).trim();
@@ -858,10 +965,11 @@ export default function ChatScreen() {
       }
       scrollToEnd();
       const titleSeed = text || outgoingAttachments[0]?.name || 'New Chat';
-      await sendToAI(sessionId, titleSeed, undefined, outgoingAttachments);
+      await sendToAI(sessionId, titleSeed, undefined, outgoingAttachments, isVoiceMode);
     },
     [
       loading,
+      speakingMessageId,
       input,
       attachments,
       activeModel,
@@ -910,11 +1018,23 @@ export default function ChatScreen() {
         onDelete={handleDeleteMessage}
         onRegenerate={handleRegenerate}
         onOpenMemory={handleOpenMemory}
+        onToggleSpeak={handleToggleSpeak}
+        isSpeaking={speakingMessageId === item.id}
         thinkingStatus={item.isLoading ? thinkingStatus : undefined}
         canRegenerate={!loading && item.role === 'assistant' && item.id === lastMessageId}
       />
     ),
-    [c, handleDeleteMessage, handleRegenerate, handleOpenMemory, loading, lastMessageId, thinkingStatus]
+    [
+      c,
+      handleDeleteMessage,
+      handleRegenerate,
+      handleOpenMemory,
+      handleToggleSpeak,
+      speakingMessageId,
+      loading,
+      lastMessageId,
+      thinkingStatus,
+    ]
   );
 
   const canSend = input.trim().length > 0 || attachments.length > 0;
@@ -1165,8 +1285,14 @@ export default function ChatScreen() {
               />
 
               <TouchableOpacity
-                onPress={() => handleSend()}
-                disabled={!loading && !canSend}
+                onPress={() => {
+                  if (loading || canSend) {
+                    handleSend();
+                  } else {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    setVoiceModeOpen(true);
+                  }
+                }}
                 activeOpacity={0.82}
               >
                 {loading ? (
@@ -1183,9 +1309,14 @@ export default function ChatScreen() {
                     <ArrowUp size={20} color="#FFFFFF" strokeWidth={2.5} />
                   </LinearGradient>
                 ) : (
-                  <View style={[styles.sendBtn, { backgroundColor: c.surfaceLight }]}>
-                    <ArrowUp size={19} color={c.textMuted} strokeWidth={2.2} />
-                  </View>
+                  <LinearGradient
+                    colors={c.gradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.sendBtn}
+                  >
+                    <AudioLines size={19} color="#FFFFFF" strokeWidth={2.2} />
+                  </LinearGradient>
                 )}
               </TouchableOpacity>
             </View>
@@ -1208,6 +1339,12 @@ export default function ChatScreen() {
           onClose={() => setAttachSheetOpen(false)}
         />
       )}
+
+      <VoiceModeModal
+        visible={voiceModeOpen}
+        onClose={() => setVoiceModeOpen(false)}
+        onSendTranscript={(spokenText) => handleSend(spokenText, true)}
+      />
     </View>
   );
 }

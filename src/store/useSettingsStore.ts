@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { DEFAULT_MODEL_ID, isValidModelId, ModelProvider } from '@/src/config/models';
 import { AvenTone } from '@/src/config/persona';
+import { DEFAULT_KITTEN_VOICE_ID } from '@/src/services/KittenTTSService';
 import { sqliteStorage } from './sqliteStorage';
 
 export type ThemeMode = 'light' | 'dark';
@@ -18,6 +19,8 @@ interface SettingsState extends ProviderApiKeys {
   avenPersonaEnabled: boolean;
   avenTone: AvenTone;
   customInstructions: string;
+  voiceSpeechEnabled: boolean;
+  kittenVoiceId: number;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setModel: (model: string) => void;
@@ -28,6 +31,8 @@ interface SettingsState extends ProviderApiKeys {
   setAvenPersonaEnabled: (enabled: boolean) => void;
   setAvenTone: (tone: AvenTone) => void;
   setCustomInstructions: (text: string) => void;
+  setVoiceSpeechEnabled: (enabled: boolean) => void;
+  setKittenVoiceId: (id: number) => void;
 }
 
 const DEFAULT_STATE = {
@@ -39,6 +44,8 @@ const DEFAULT_STATE = {
   avenPersonaEnabled: true,
   avenTone: 'companion' as AvenTone,
   customInstructions: '',
+  voiceSpeechEnabled: true,
+  kittenVoiceId: DEFAULT_KITTEN_VOICE_ID,
 };
 
 const VALID_TONES: AvenTone[] = ['companion', 'playful', 'focused', 'concise'];
@@ -77,6 +84,8 @@ export const useSettingsStore = create<SettingsState>()(
       setAvenPersonaEnabled: (enabled) => set({ avenPersonaEnabled: enabled }),
       setAvenTone: (tone) => set({ avenTone: tone }),
       setCustomInstructions: (text) => set({ customInstructions: text }),
+      setVoiceSpeechEnabled: (enabled) => set({ voiceSpeechEnabled: enabled }),
+      setKittenVoiceId: (id) => set({ kittenVoiceId: id }),
     }),
     {
       name: 'settings-storage',
@@ -117,6 +126,16 @@ export const useSettingsStore = create<SettingsState>()(
             typeof saved.customInstructions === 'string'
               ? saved.customInstructions
               : '',
+          voiceSpeechEnabled:
+            typeof saved.voiceSpeechEnabled === 'boolean'
+              ? saved.voiceSpeechEnabled
+              : DEFAULT_STATE.voiceSpeechEnabled,
+          kittenVoiceId:
+            typeof saved.kittenVoiceId === 'number' &&
+            saved.kittenVoiceId >= 0 &&
+            saved.kittenVoiceId <= 7
+              ? saved.kittenVoiceId
+              : DEFAULT_STATE.kittenVoiceId,
         };
       },
     }
