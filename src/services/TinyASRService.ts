@@ -2,20 +2,23 @@ import { Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 import { ASR } from '@siteed/sherpa-onnx.rn';
 
+// Native sherpa-onnx 2.0.4 (bundled in @siteed/sherpa-onnx.rn 3.1.3) supports
+// streaming Zipformer transducers natively, whereas Telegram's TinyASR pack
+// requires a newer sherpa-onnx build (PR #4641) and crashes on load in 2.0.4.
 const MODEL_BASE_URL =
-  'https://huggingface.co/csukuangfj/sherpa-onnx-tiny-asr-zipformer-en-int8/resolve/main';
+  'https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main';
 
-export interface TinyASRFileSpec {
+export interface ASRFileSpec {
   name: string;
   approxBytes: number;
   label: string;
 }
 
-export const TINY_ASR_FILES: readonly TinyASRFileSpec[] = [
-  { name: 'encoder.int8.onnx', approxBytes: 63_830_000, label: 'encoder' },
-  { name: 'decoder.int8.onnx', approxBytes: 2_130_000, label: 'decoder' },
-  { name: 'joiner.int8.onnx', approxBytes: 2_690_000, label: 'joiner' },
-  { name: 'tokens.txt', approxBytes: 40_000, label: 'vocabulary' },
+export const TINY_ASR_FILES: readonly ASRFileSpec[] = [
+  { name: 'encoder-epoch-99-avg-1.int8.onnx', approxBytes: 42_850_000, label: 'encoder' },
+  { name: 'decoder-epoch-99-avg-1.int8.onnx', approxBytes: 540_000, label: 'decoder' },
+  { name: 'joiner-epoch-99-avg-1.int8.onnx', approxBytes: 260_000, label: 'joiner' },
+  { name: 'tokens.txt', approxBytes: 10_000, label: 'vocabulary' },
 ] as const;
 
 export const TINY_ASR_TOTAL_BYTES = TINY_ASR_FILES.reduce(
@@ -83,17 +86,26 @@ export function computeAudioLevel(samples: Float32Array): number {
     count += 1;
   }
   const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
-  // Speech typically sits around RMS 0.02..0.22; map cleanly into [0, 1]
   return Math.min(1, Math.max(0, (rms - 0.006) * 6.5));
 }
 
 function getModelDir(): Directory {
-  return new Directory(Paths.document, 'models', 'tinyasr-en');
+  return new Directory(Paths.document, 'models', 'zipformer-stream-en-20m');
+}
+
+function cleanupLegacyTinyAsrDir() {
+  try {
+    const legacy = new Directory(Paths.document, 'models', 'tinyasr-en');
+    if (legacy.exists) legacy.delete();
+  } catch {
+    // Best-effort cleanup of incompatible previous pack
+  }
 }
 
 export class TinyASRService {
   private static initialized = false;
   private static initPromise: Promise<void> | null = null;
+  private static streamActive = false;
 
   static isSupported(): boolean {
     return Platform.OS === 'android' || Platform.OS === 'ios';
@@ -106,7 +118,7 @@ export class TinyASRService {
       if (!dir.exists) return false;
       return TINY_ASR_FILES.every((spec) => {
         const file = new File(dir, spec.name);
-        return file.exists && (file.size ?? 0) > 1024;
+        return file.exists && (file.size ?? 0) > 512;
       });
     } catch {
       return false;
@@ -117,8 +129,10 @@ export class TinyASRService {
     onProgress?: (info: TinyASRDownloadProgress) => void
   ): Promise<void> {
     if (!this.isSupported()) {
-      throw new Error('On-device TinyASR is supported on Android and iOS.');
+      throw new Error('On-device Voice STT is supported on Android and iOS.');
     }
+
+    cleanupLegacyTinyAsrDir();
 
     const dir = getModelDir();
     dir.create({ intermediates: true, idempotent: true });
@@ -150,11 +164,10 @@ export class TinyASRService {
 
   static async deleteModel(): Promise<void> {
     await this.release();
+    cleanupLegacyTinyAsrDir();
     try {
       const dir = getModelDir();
-      if (dir.exists) {
-        dir.delete();
-      }
+      if (dir.exists) dir.delete();
     } catch {
       // Ignore cleanup errors
     }
@@ -162,33 +175,34 @@ export class TinyASRService {
 
   static async ensureInitialized(): Promise<void> {
     if (!this.isSupported()) {
-      throw new Error('On-device TinyASR is supported on Android and iOS.');
+      throw new Error('On-device Voice STT is supported on Android and iOS.');
     }
     if (this.initialized) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
+      cleanupLegacyTinyAsrDir();
       if (!this.isModelDownloaded()) {
-        throw new Error('TinyASR model is not downloaded yet.');
+        throw new Error('On-device voice model is not downloaded yet.');
       }
 
       const dir = getModelDir();
       const result = await ASR.initialize({
         modelDir: dir.uri,
         modelType: 'zipformer',
-        streaming: false,
+        streaming: true,
         numThreads: 2,
         decodingMethod: 'greedy_search',
         modelFiles: {
-          encoder: 'encoder.int8.onnx',
-          decoder: 'decoder.int8.onnx',
-          joiner: 'joiner.int8.onnx',
+          encoder: 'encoder-epoch-99-avg-1.int8.onnx',
+          decoder: 'decoder-epoch-99-avg-1.int8.onnx',
+          joiner: 'joiner-epoch-99-avg-1.int8.onnx',
           tokens: 'tokens.txt',
         },
       });
 
       if (!result.success) {
-        throw new Error(result.error ?? 'Failed to initialize TinyASR engine.');
+        throw new Error(result.error ?? 'Failed to initialize on-device speech engine.');
       }
       this.initialized = true;
     })();
@@ -200,29 +214,53 @@ export class TinyASRService {
     }
   }
 
-  static async transcribeSamples(
-    samples: number[],
-    sampleRate = 16000
-  ): Promise<string> {
-    if (samples.length < 1600) return '';
+  static async startStream(): Promise<void> {
     await this.ensureInitialized();
-    const res = await ASR.recognizeFromSamples(sampleRate, samples);
+    const res = await ASR.createOnlineStream();
     if (!res.success) {
-      throw new Error(res.error ?? 'TinyASR transcription failed.');
+      throw new Error('Failed to start live speech stream.');
     }
-    return (res.text ?? '').trim();
+    this.streamActive = true;
   }
 
-  static async transcribeFile(fileUri: string): Promise<string> {
-    await this.ensureInitialized();
-    const res = await ASR.recognizeFromFile(fileUri);
-    if (!res.success) {
-      throw new Error(res.error ?? 'TinyASR file transcription failed.');
+  static async pushSamples(
+    samples: Float32Array,
+    sampleRate = 16000
+  ): Promise<string> {
+    if (!this.initialized || !this.streamActive || samples.length === 0) return '';
+    await ASR.acceptWaveform(sampleRate, Array.from(samples));
+    const result = await ASR.getResult();
+    return (result.text ?? '').trim();
+  }
+
+  static async finishStream(): Promise<string> {
+    if (!this.initialized || !this.streamActive) return '';
+    try {
+      await ASR.finishInput();
+      const result = await ASR.getResult();
+      return (result.text ?? '').trim();
+    } finally {
+      this.streamActive = false;
+      try {
+        await ASR.resetStream();
+      } catch {
+        // Ignore reset failure on teardown
+      }
     }
-    return (res.text ?? '').trim();
+  }
+
+  static async resetStream(): Promise<void> {
+    this.streamActive = false;
+    if (!this.initialized) return;
+    try {
+      await ASR.resetStream();
+    } catch {
+      // Ignore reset errors
+    }
   }
 
   static async release(): Promise<void> {
+    this.streamActive = false;
     if (!this.initialized) return;
     try {
       await ASR.release();

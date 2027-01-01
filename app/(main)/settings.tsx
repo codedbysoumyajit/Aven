@@ -163,7 +163,7 @@ export default function SettingsScreen() {
 
     if (asrReady) {
       Alert.alert(
-        'Remove TinyASR model?',
+        'Remove speech model?',
         `This frees ~${TINY_ASR_TOTAL_MB} MB of local storage. You can download it again anytime.`,
         [
           { text: 'Cancel', style: 'cancel' },
@@ -622,9 +622,9 @@ export default function SettingsScreen() {
               <Mic size={16} color={c.textSecondary} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: c.text }]}>TinyASR (input)</Text>
+              <Text style={[styles.rowTitle, { color: c.text }]}>Speech model (input)</Text>
               <Text style={[styles.rowSubtitle, { color: c.textMuted }]}>
-                On-device · ~{TINY_ASR_TOTAL_MB} MB
+                Zipformer 20M · On-device · ~{TINY_ASR_TOTAL_MB} MB
               </Text>
             </View>
             {asrBusy ? (
